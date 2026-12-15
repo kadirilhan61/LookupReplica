@@ -216,7 +216,7 @@ and cannot be overridden; the query compiler is the one place every query passes
 | Same, inside `BeginTransaction` | Reloaded after `Commit`; dropped on `Rollback` |
 | Same, inside a `TransactionScope` | Reloaded when the scope commits |
 | `ExecuteUpdate(Async)` / `ExecuteDelete(Async)` | That table is reloaded |
-| Change made outside EF Core (SQL script, another service, `Database.ExecuteSql`) | Call `LookupTableLoader.ReloadAsync(...)` (periodic refresh is on the roadmap) |
+| Change made outside EF Core (SQL script, another service, `Database.ExecuteSql`) | Call `LookupTableLoader.ReloadAsync(...)`, or set `RefreshInterval` to reload periodically |
 | A `DbTransaction` you passed to `UseTransaction` and commit yourself | EF Core does not see that commit: call `ReloadAsync(...)` after it |
 
 ```csharp
@@ -233,6 +233,7 @@ await loader.ReloadAsync(typeof(AppDbContext), new[] { typeof(Country) });
 | `MaxRowCount` | `10000` | Tables with more rows are not cached |
 | `LoadOnStartup` | `true` | Load every lookup table when the host starts |
 | `ThrowOnLoadFailure` | `false` | Throw instead of logging when a table cannot be loaded |
+| `RefreshInterval` | `null` | How often to reload every lookup table in the background for changes made outside EF Core; `null` disables it |
 
 ## Cache modes
 
@@ -299,7 +300,7 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - [x] Sync with `SaveChanges`, transactions, `ExecuteUpdate` and `ExecuteDelete`
 - [x] `LookupReplica.StackExchangeRedis`: `Distributed` and `Hybrid` modes, pub/sub invalidation
 - [x] Distributed lock so that only one instance loads a table from the database
-- [ ] Periodic refresh for changes made outside EF Core
+- [x] Periodic refresh for changes made outside EF Core
 - [ ] A cache per tenant database
 - [ ] Global query filters
 - [ ] Optional cloning of returned entities

@@ -216,7 +216,7 @@ ve override edilemez; her sorgunun geçtiği tek nokta query compiler'dır.
 | Aynısı, `BeginTransaction` içinde | `Commit`'ten sonra yüklenir; `Rollback`'te atılır |
 | Aynısı, `TransactionScope` içinde | Scope commit edildiğinde yüklenir |
 | `ExecuteUpdate(Async)` / `ExecuteDelete(Async)` | Tablo yeniden yüklenir |
-| EF Core dışından yapılan değişiklik (SQL script, başka servis, `Database.ExecuteSql`) | `LookupTableLoader.ReloadAsync(...)` çağırın (periyodik yenileme yol haritasında) |
+| EF Core dışından yapılan değişiklik (SQL script, başka servis, `Database.ExecuteSql`) | `LookupTableLoader.ReloadAsync(...)` çağırın ya da periyodik yenileme için `RefreshInterval` ayarlayın |
 | `UseTransaction`'a verdiğiniz ve kendiniz commit ettiğiniz `DbTransaction` | EF Core bu commit'i görmez: ardından `ReloadAsync(...)` çağırın |
 
 ```csharp
@@ -233,6 +233,7 @@ await loader.ReloadAsync(typeof(AppDbContext), new[] { typeof(Country) });
 | `MaxRowCount` | `10000` | Daha fazla satırı olan tablolar cache'lenmez |
 | `LoadOnStartup` | `true` | Uygulama ayağa kalkarken tüm lookup tablolarını yükle |
 | `ThrowOnLoadFailure` | `false` | Yüklenemeyen tabloda loglamak yerine hata fırlat |
+| `RefreshInterval` | `null` | EF Core dışı değişiklikler için tüm lookup tablolarını arka planda ne sıklıkla yeniden yükleyeceği; `null` kapatır |
 
 ## Cache modları
 
@@ -299,7 +300,7 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - [x] `SaveChanges`, transaction, `ExecuteUpdate` ve `ExecuteDelete` ile senkronizasyon
 - [x] `LookupReplica.StackExchangeRedis`: `Distributed` ve `Hybrid` modlar, pub/sub ile geçersiz kılma
 - [x] Bir tabloyu veritabanından yalnızca bir örneğin yüklemesi için distributed lock
-- [ ] EF Core dışı değişiklikler için periyodik yenileme
+- [x] EF Core dışı değişiklikler için periyodik yenileme
 - [ ] Tenant veritabanı başına cache
 - [ ] Global query filter desteği
 - [ ] Dönen entity'leri isteğe bağlı kopyalama

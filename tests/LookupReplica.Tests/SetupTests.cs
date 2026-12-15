@@ -70,6 +70,8 @@ public sealed class SetupTests
         var services = new ServiceCollection();
 
         Assert.Throws<ArgumentException>(() => services.AddLookupReplica<TestDbContext>(o => o.MaxRowCount = 0));
+        Assert.Throws<ArgumentException>(() => new ServiceCollection().AddLookupReplica<TestDbContext>(o => o.RefreshInterval = TimeSpan.Zero));
+        Assert.Throws<ArgumentException>(() => new ServiceCollection().AddLookupReplica<TestDbContext>(o => o.RefreshInterval = TimeSpan.FromSeconds(-1)));
     }
 
     [Fact]

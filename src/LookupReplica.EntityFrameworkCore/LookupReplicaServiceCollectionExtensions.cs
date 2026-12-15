@@ -48,6 +48,11 @@ public static class LookupReplicaServiceCollectionExtensions
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, LookupReplicaWarmupService<TContext>>());
         }
 
+        if (options.RefreshInterval is not null)
+        {
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, LookupReplicaRefreshService<TContext>>());
+        }
+
         return new LookupReplicaBuilder(services, options);
     }
 
@@ -66,6 +71,24 @@ public static class LookupReplicaServiceCollectionExtensions
         if (!Enum.IsDefined(options.Mode))
         {
             throw new ArgumentException($"Unknown LookupCacheMode {options.Mode}.", nameof(options));
+        }
+
+        if (options.RefreshInterval is { } refreshInterval)
+        {
+            if (refreshInterval <= TimeSpan.Zero)
+            {
+                throw new ArgumentException(
+                    "LookupReplicaOptions.RefreshInterval must be greater than zero.",
+                    nameof(options));
+            }
+
+            // PeriodicTimer accepts at most uint.MaxValue - 1 milliseconds.
+            if (refreshInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+            {
+                throw new ArgumentException(
+                    "LookupReplicaOptions.RefreshInterval is too large.",
+                    nameof(options));
+            }
         }
     }
 }

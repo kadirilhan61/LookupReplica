@@ -27,4 +27,12 @@ public sealed class LookupReplicaOptions
     /// its queries go to the database. Reloads that follow <c>SaveChanges</c> never throw.
     /// </summary>
     public bool ThrowOnLoadFailure { get; set; }
+
+    /// <summary>
+    /// How often to reload every lookup table in the background so that changes made outside EF Core
+    /// are picked up. <see langword="null"/> (the default) disables periodic refresh. When several
+    /// instances share a distributed cache, the load lock lets one instance refresh each table while
+    /// the others reuse its snapshot.
+    /// </summary>
+    public TimeSpan? RefreshInterval { get; set; }
 }

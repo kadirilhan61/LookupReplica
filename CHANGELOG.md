@@ -28,3 +28,4 @@ All notable changes to this project are documented here. The format follows
 - Pub/sub invalidation for `Hybrid` mode on the `{KeyPrefix}:invalidation` channel.
 - Redis-backed tests, skipped automatically when no Redis server is reachable.
 - `ILookupLoadLockProvider` and a Redis implementation: when several instances load tables at startup, only one reads each table from the database and the others wait for its snapshot.
+- `RefreshInterval` option and a background service that periodically reloads lookup tables to pick up changes made outside EF Core.
