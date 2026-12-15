@@ -89,6 +89,21 @@ public sealed class SetupTests
     }
 
     [Fact]
+    public async Task Cache_keys_include_the_database_identity()
+    {
+        await using var hostA = await TestHost.CreateAsync(load: false);
+        await using var hostB = await TestHost.CreateAsync(load: false);
+
+        var keyA = LookupCacheKeys.For("p", hostA.NewContext(), typeof(Country).FullName!);
+        var keyB = LookupCacheKeys.For("p", hostB.NewContext(), typeof(Country).FullName!);
+
+        Assert.NotEqual(keyA, keyB);
+        Assert.StartsWith("p:LookupReplica.Tests.TestDbContext:LookupReplica.Tests.Country@", keyA, StringComparison.Ordinal);
+        Assert.Equal("p:LookupReplica.Tests.TestDbContext:LookupReplica.Tests.Country@db", LookupCacheKeys.For("p", typeof(TestDbContext), typeof(Country).FullName!, "db"));
+        Assert.Equal("p:LookupReplica.Tests.TestDbContext:LookupReplica.Tests.Country", LookupCacheKeys.For("p", typeof(TestDbContext), typeof(Country).FullName!));
+    }
+
+    [Fact]
     public void A_snapshot_rejects_rows_of_the_wrong_type()
     {
         Assert.Throws<ArgumentException>(

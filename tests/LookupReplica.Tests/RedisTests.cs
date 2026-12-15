@@ -154,7 +154,7 @@ public sealed class RedisTests(RedisFixture fixture) : IClassFixture<RedisFixtur
             o => { o.Mode = LookupCacheMode.Hybrid; o.KeyPrefix = prefix; },
             configureBuilder: b => b.UseStackExchangeRedis(connection));
 
-        var key = LookupCacheKeys.For(prefix, typeof(TestDbContext), typeof(Country).FullName!);
+        var key = LookupCacheKeys.For(prefix, host.NewContext(), typeof(Country).FullName!);
         await connection.GetDatabase().KeyDeleteAsync(key);
 
         Assert.Equal(3, host.NewContext().Countries.Count());
@@ -218,7 +218,7 @@ public sealed class RedisTests(RedisFixture fixture) : IClassFixture<RedisFixtur
         Assert.Equal(0, reader.Commands.Count);
 
         var provider = writer.Services.GetRequiredService<ILookupCacheProvider>();
-        await provider.RemoveAsync(LookupCacheKeys.For(prefix, typeof(TestDbContext), typeof(Country).FullName!), Ct);
+        await provider.RemoveAsync(LookupCacheKeys.For(prefix, reader.NewContext(), typeof(Country).FullName!), Ct);
         reader.Commands.Clear();
 
         var deadline = DateTime.UtcNow.AddSeconds(5);

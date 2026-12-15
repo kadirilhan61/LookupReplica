@@ -62,26 +62,26 @@ internal static class LookupChangeSynchronizer
     {
         if (LookupReplicaRuntime.From(context) is { } runtime && !DeferUntilCommit(context, runtime, tables))
         {
-            runtime.Loader.ReloadChanged(context.GetType(), tables);
+            runtime.Loader.ReloadChanged(context, tables);
         }
     }
 
     public static Task TablesChangedAsync(DbContext context, IReadOnlyCollection<string> tables)
         => LookupReplicaRuntime.From(context) is { } runtime && !DeferUntilCommit(context, runtime, tables)
-            ? runtime.Loader.ReloadChangedAsync(context.GetType(), tables)
+            ? runtime.Loader.ReloadChangedAsync(context, tables)
             : Task.CompletedTask;
 
     public static void TransactionCommitted(DbContext context)
     {
         if (TakePending(context) is { } pending && LookupReplicaRuntime.From(context) is { } runtime)
         {
-            runtime.Loader.ReloadChanged(context.GetType(), pending);
+            runtime.Loader.ReloadChanged(context, pending);
         }
     }
 
     public static Task TransactionCommittedAsync(DbContext context)
         => TakePending(context) is { } pending && LookupReplicaRuntime.From(context) is { } runtime
-            ? runtime.Loader.ReloadChangedAsync(context.GetType(), pending)
+            ? runtime.Loader.ReloadChangedAsync(context, pending)
             : Task.CompletedTask;
 
     public static void TransactionRolledBack(DbContext context) => TakePending(context);
@@ -97,7 +97,6 @@ internal static class LookupChangeSynchronizer
 
         if (Transaction.Current is { } ambient)
         {
-            var contextType = context.GetType();
             var changed = tables.ToHashSet(StringComparer.Ordinal);
             ambient.TransactionCompleted += (_, e) =>
             {
@@ -108,7 +107,7 @@ internal static class LookupChangeSynchronizer
 
                 // The reload must not enlist in the transaction that just completed.
                 using var suppress = new TransactionScope(TransactionScopeOption.Suppress);
-                runtime.Loader.ReloadChanged(contextType, changed);
+                runtime.Loader.ReloadChanged(context, changed);
             };
             return true;
         }

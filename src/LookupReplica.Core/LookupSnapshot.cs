@@ -49,8 +49,8 @@ public sealed class LookupSnapshot
 
     /// <summary>
     /// Identifies the database the rows were read from (a hash of its connection string, without
-    /// passwords), or <see langword="null"/> when the provider has no connection string. A query from a
-    /// context connected to another database is not answered from this snapshot.
+    /// passwords), or <see langword="null"/> when the provider has no connection string. Cache keys
+    /// include this value, so each database, for example each tenant's, has its own snapshots.
     /// </summary>
     public string? Source { get; }
 }

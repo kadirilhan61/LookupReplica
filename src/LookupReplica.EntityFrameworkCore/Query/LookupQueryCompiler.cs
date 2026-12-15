@@ -149,7 +149,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         var database = DatabaseIdentity.Of(context);
         foreach (var (entityType, table) in analysis.Roots)
         {
-            var snapshot = runtime.Cache.Get(runtime.GetKey(context.GetType(), table.EntityType));
+            var snapshot = runtime.Cache.Get(runtime.GetKey(context.GetType(), table.EntityType, database));
             if (snapshot is null)
             {
                 // Not loaded yet, too large, or failed to load: the database answers.

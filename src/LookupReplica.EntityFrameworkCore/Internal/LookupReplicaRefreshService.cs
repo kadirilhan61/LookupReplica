@@ -6,7 +6,7 @@ namespace LookupReplica.Internal;
 
 /// <summary>
 /// Reloads the lookup tables of <typeparamref name="TContext"/> periodically so that changes made
-/// outside EF Core reach the cache without calling <see cref="LookupTableLoader.ReloadAsync"/>.
+/// outside EF Core reach the cache without calling <see cref="LookupTableLoader.ReloadAsync(Type, IEnumerable{Type}, CancellationToken)"/>.
 /// </summary>
 internal sealed class LookupReplicaRefreshService<TContext> : BackgroundService
     where TContext : DbContext

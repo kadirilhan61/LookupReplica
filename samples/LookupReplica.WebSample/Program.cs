@@ -183,7 +183,7 @@ api.MapGet("/cache", (ShopDbContext db, ILookupCacheProvider cache, LookupReplic
         .OrderBy(e => e.ClrType.Name)
         .Select(e =>
         {
-            var key = LookupCacheKeys.For(options.KeyPrefix, db.GetType(), e.Name);
+            var key = LookupCacheKeys.For(options.KeyPrefix, db, e.Name);
             var snapshot = cache.Get(key);
             return new
             {

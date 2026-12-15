@@ -29,3 +29,4 @@ All notable changes to this project are documented here. The format follows
 - Redis-backed tests, skipped automatically when no Redis server is reachable.
 - `ILookupLoadLockProvider` and a Redis implementation: when several instances load tables at startup, only one reads each table from the database and the others wait for its snapshot.
 - `RefreshInterval` option and a background service that periodically reloads lookup tables to pick up changes made outside EF Core.
+- One cache per tenant database: cache keys include a password-free hash of the database connection string, so several tenant databases are cached side by side. `LoadAllAsync(DbContext)` and `ReloadAsync(DbContext, ...)` load a specific database, and `SaveChanges` reloads the database it wrote to.

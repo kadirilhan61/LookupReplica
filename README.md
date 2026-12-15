@@ -61,8 +61,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
   table reload it. Inside a transaction the reload waits for the commit, and a rollback never reaches the cache.
 - **Safe under load.** Concurrent reloads never let an older read overwrite a newer one, and a request
   canceled after its commit still reloads the cache.
-- **Multi-database aware.** Rows cached from one database never answer a query on another, for
-  example with one database per tenant.
+- **One cache per database.** Each database, for example each tenant's, has its own cached
+  snapshots. A change reloads the database it was saved to, never another tenant's cache.
 - **Loaded at startup.** Tables are read once while the host starts.
 - **Guard rails.** A table with more rows than `MaxRowCount` is not cached. A table that fails to load
   falls back to the database.
@@ -206,7 +206,7 @@ and cannot be overridden; the query compiler is the one place every query passes
 | `EF.Functions`, `EF.Property`, `FromSql`, user-defined DB functions | database |
 | `.BypassLookupCache()` | database |
 | A table that is not loaded yet, is over `MaxRowCount`, or failed to load | database |
-| A context connected to a different database than the one the rows were cached from | database |
+| A context connected to a database whose lookup tables are not loaded yet | database |
 
 ## Keeping the cache in sync
 
@@ -222,6 +222,10 @@ and cannot be overridden; the query compiler is the one place every query passes
 ```csharp
 // After a change made outside this application:
 await loader.ReloadAsync(typeof(AppDbContext), new[] { typeof(Country) });
+
+// Load or reload one tenant's database:
+await loader.LoadAllAsync(tenantDb);
+await loader.ReloadAsync(tenantDb, new[] { typeof(Country) });
 ```
 
 ## Options
@@ -279,8 +283,10 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - **String comparison and ordering follow .NET, not the database.** `c.Code == "tr"` is case-sensitive in
   memory while a SQL Server collation may ignore case, and `OrderBy(c => c.Name)` sorts with the current
   culture rather than the column's collation.
-- **One database per tenant:** only the database the tables were loaded from is cached; queries on the
-  other tenants' databases go to the database. Per-tenant caches are on the roadmap.
+- **One database per tenant.** Each database has its own cache entries, keyed by a password-free hash
+  of its connection string. Load a tenant with `LoadAllAsync(tenantDb)`; `SaveChanges` reloads the
+  tenant that saved. Queries on a tenant whose tables are not loaded yet go to the database, and
+  periodic refresh reloads the context's default database.
 - **Entities with a global query filter are not cached yet.** Their queries go to the database.
 - **Mark the root of an inheritance hierarchy.** Queries on derived types are answered from the root's rows.
 
@@ -301,7 +307,7 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - [x] `LookupReplica.StackExchangeRedis`: `Distributed` and `Hybrid` modes, pub/sub invalidation
 - [x] Distributed lock so that only one instance loads a table from the database
 - [x] Periodic refresh for changes made outside EF Core
-- [ ] A cache per tenant database
+- [x] A cache per tenant database
 - [ ] Global query filters
 - [ ] Optional cloning of returned entities
 - [ ] Metrics and OpenTelemetry

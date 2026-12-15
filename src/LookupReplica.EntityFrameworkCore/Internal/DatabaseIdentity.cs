@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace LookupReplica.Internal;
 
@@ -10,6 +11,32 @@ namespace LookupReplica.Internal;
 /// Tells databases apart, so that rows loaded from one database never answer a query sent to another,
 /// for example when each tenant has its own database but the same context type.
 /// </summary>
+internal sealed record DatabaseTarget(
+    Type ContextType,
+    IDbContextOptions Options,
+    string? Source,
+    string? ConnectionString)
+{
+    /// <summary>
+    /// Captures what is needed to open a fresh context against the same database: the context's
+    /// options (which include its provider and connection string) and its database identity.
+    /// </summary>
+    public static DatabaseTarget Capture(DbContext context)
+    {
+        var options = context.GetService<IDbContextOptions>();
+        var source = DatabaseIdentity.Of(context);
+        string? connectionString = null;
+        if (source is not null)
+        {
+            // The configured string keeps the password even after a driver drops it from an open connection.
+            connectionString = options.FindExtension<RelationalOptionsExtension>()?.ConnectionString
+                ?? context.Database.GetConnectionString();
+        }
+
+        return new DatabaseTarget(context.GetType(), options, source, connectionString);
+    }
+}
+
 internal static class DatabaseIdentity
 {
     private static readonly ConditionalWeakTable<string, string> Hashes = new();

@@ -35,7 +35,7 @@ public sealed record TableStatus(
     {
         var entityType = db.Model.FindEntityType(typeof(T))!;
         var key = entityType.FindPrimaryKey()!.Properties[0].PropertyInfo!;
-        var cacheKey = LookupCacheKeys.For(options.KeyPrefix, db.GetType(), entityType.Name);
+        var cacheKey = LookupCacheKeys.For(options.KeyPrefix, db, entityType.Name);
         var snapshot = cache.Get(cacheKey);
 
         var databaseRows = (await set.BypassLookupCache().ToListAsync())

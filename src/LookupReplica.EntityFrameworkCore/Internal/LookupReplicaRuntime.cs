@@ -33,8 +33,8 @@ internal sealed class LookupReplicaRuntime
 
     public LookupTableLoader Loader { get; }
 
-    public string GetKey(Type contextType, IReadOnlyEntityType entityType)
-        => LookupCacheKeys.For(Options.KeyPrefix, contextType, entityType.Name);
+    public string GetKey(Type contextType, IReadOnlyEntityType entityType, string? database)
+        => LookupCacheKeys.For(Options.KeyPrefix, contextType, entityType.Name, database);
 
     /// <summary>Returns the runtime, or <see langword="null"/> when <c>AddLookupReplica</c> was not called.</summary>
     public static LookupReplicaRuntime? From(DbContext context)

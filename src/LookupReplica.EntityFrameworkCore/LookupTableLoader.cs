@@ -48,7 +48,7 @@ public sealed class LookupTableLoader
         _logger = logger;
     }
 
-    /// <summary>Loads every lookup table of <typeparamref name="TContext"/>.</summary>
+    /// <summary>Loads every lookup table of <typeparamref name="TContext"/> from its default database.</summary>
     /// <typeparam name="TContext">The context type, as registered with <c>AddDbContext</c>.</typeparam>
     /// <param name="cancellationToken">Cancels the load.</param>
     /// <returns>A task that completes when every table was loaded or skipped.</returns>
@@ -56,14 +56,28 @@ public sealed class LookupTableLoader
         where TContext : DbContext
         => LoadAllAsync(typeof(TContext), cancellationToken);
 
-    /// <summary>Loads every lookup table of <paramref name="contextType"/>.</summary>
+    /// <summary>Loads every lookup table of <paramref name="contextType"/> from its default database.</summary>
     /// <param name="contextType">The context type, as registered with <c>AddDbContext</c>.</param>
     /// <param name="cancellationToken">Cancels the load.</param>
     /// <returns>A task that completes when every table was loaded or skipped.</returns>
     public Task LoadAllAsync(Type contextType, CancellationToken cancellationToken = default)
-        => LoadAsync(contextType, filter: null, _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: true, cancellationToken);
+        => LoadInScopeAsync(contextType, filter: null, _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: true, cancellationToken);
 
-    /// <summary>Reloads the given lookup tables of <paramref name="contextType"/>.</summary>
+    /// <summary>
+    /// Loads every lookup table from the database <paramref name="context"/> connects to. Use this
+    /// overload to load one database when different tenants use different connections; each database
+    /// has its own cache entries. The context is not disposed.
+    /// </summary>
+    /// <param name="context">A context connected to the database whose lookup tables should be loaded.</param>
+    /// <param name="cancellationToken">Cancels the load.</param>
+    /// <returns>A task that completes when every table was loaded or skipped.</returns>
+    public Task LoadAllAsync(DbContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return LoadForTargetAsync(DatabaseTarget.Capture(context), filter: null, _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: true, cancellationToken);
+    }
+
+    /// <summary>Reloads the given lookup tables of <paramref name="contextType"/> from its default database.</summary>
     /// <param name="contextType">The context type, as registered with <c>AddDbContext</c>.</param>
     /// <param name="entityTypes">The CLR types of the tables' root entities.</param>
     /// <param name="cancellationToken">Cancels the load.</param>
@@ -72,17 +86,51 @@ public sealed class LookupTableLoader
     {
         ArgumentNullException.ThrowIfNull(entityTypes);
         var wanted = entityTypes.ToHashSet();
-        return LoadAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: false, cancellationToken);
+        return LoadInScopeAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: false, cancellationToken);
     }
 
-    /// <summary>Reloads the given lookup tables of <paramref name="contextType"/>.</summary>
+    /// <summary>
+    /// Reloads the given lookup tables from the database <paramref name="context"/> connects to. Use
+    /// this overload for a tenant database or after an external change on a database other than the
+    /// context's default. The context is not disposed.
+    /// </summary>
+    /// <param name="context">A context connected to the database whose lookup tables should be reloaded.</param>
+    /// <param name="entityTypes">The CLR types of the tables' root entities.</param>
+    /// <param name="cancellationToken">Cancels the load.</param>
+    /// <returns>A task that completes when the tables were reloaded or skipped.</returns>
+    public Task ReloadAsync(DbContext context, IEnumerable<Type> entityTypes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(entityTypes);
+        var wanted = entityTypes.ToHashSet();
+        var target = DatabaseTarget.Capture(context);
+        return LoadForTargetAsync(target, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: false, cancellationToken);
+    }
+
+    /// <summary>Reloads the given lookup tables of <paramref name="contextType"/> from its default database.</summary>
     /// <param name="contextType">The context type, as registered with <c>AddDbContext</c>.</param>
     /// <param name="entityTypes">The CLR types of the tables' root entities.</param>
     public void Reload(Type contextType, IEnumerable<Type> entityTypes)
     {
         ArgumentNullException.ThrowIfNull(entityTypes);
         var wanted = entityTypes.ToHashSet();
-        LoadAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: true, skipIfLoadedByOther: false, default)
+        LoadInScopeAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: true, skipIfLoadedByOther: false, default)
+            .GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Reloads the given lookup tables from the database <paramref name="context"/> connects to. The
+    /// context is not disposed.
+    /// </summary>
+    /// <param name="context">A context connected to the database whose lookup tables should be reloaded.</param>
+    /// <param name="entityTypes">The CLR types of the tables' root entities.</param>
+    public void Reload(DbContext context, IEnumerable<Type> entityTypes)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(entityTypes);
+        var wanted = entityTypes.ToHashSet();
+        var target = DatabaseTarget.Capture(context);
+        LoadForTargetAsync(target, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: true, skipIfLoadedByOther: false, default)
             .GetAwaiter().GetResult();
     }
 
@@ -91,20 +139,26 @@ public sealed class LookupTableLoader
     /// committed, so stopping halfway would leave stale rows in the cache. A table that cannot be
     /// reloaded is dropped from the cache.
     /// </summary>
-    internal Task ReloadChangedAsync(Type contextType, IReadOnlyCollection<string> tableNames)
-        => SafelyAsync(() => LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: false, skipIfLoadedByOther: false, CancellationToken.None), contextType);
+    internal Task ReloadChangedAsync(DbContext context, IReadOnlyCollection<string> tableNames)
+    {
+        var target = DatabaseTarget.Capture(context);
+        return SafelyAsync(
+            () => LoadForTargetAsync(target, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: false, skipIfLoadedByOther: false, CancellationToken.None),
+            target.ContextType);
+    }
 
     /// <summary>Reloads tables after a change. Never throws: a table that cannot be reloaded is dropped from the cache.</summary>
-    internal void ReloadChanged(Type contextType, IReadOnlyCollection<string> tableNames)
+    internal void ReloadChanged(DbContext context, IReadOnlyCollection<string> tableNames)
     {
+        var target = DatabaseTarget.Capture(context);
         try
         {
-            LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: true, skipIfLoadedByOther: false, default)
+            LoadForTargetAsync(target, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: true, skipIfLoadedByOther: false, default)
                 .GetAwaiter().GetResult();
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "Could not reload changed lookup tables of {Context}.", contextType.Name);
+            _logger.LogError(exception, "Could not reload changed lookup tables of {Context}.", target.ContextType.Name);
         }
     }
 
@@ -120,7 +174,7 @@ public sealed class LookupTableLoader
         }
     }
 
-    private async Task LoadAsync(
+    private async Task LoadInScopeAsync(
         Type contextType,
         Func<LookupTableInfo, bool>? filter,
         bool throwOnFailure,
@@ -140,13 +194,7 @@ public sealed class LookupTableLoader
         try
         {
             var context = (DbContext)scope.ServiceProvider.GetRequiredService(contextType);
-            foreach (var table in LookupModelInfo.For(context.Model).Tables)
-            {
-                if (filter is null || filter(table))
-                {
-                    await LoadTableAsync(context, table, throwOnFailure, sync, skipIfLoadedByOther, cancellationToken).ConfigureAwait(false);
-                }
-            }
+            await LoadTablesAsync(context, filter, throwOnFailure, sync, skipIfLoadedByOther, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -161,8 +209,111 @@ public sealed class LookupTableLoader
         }
     }
 
+    private async Task LoadForTargetAsync(
+        DatabaseTarget target,
+        Func<LookupTableInfo, bool>? filter,
+        bool throwOnFailure,
+        bool sync,
+        bool skipIfLoadedByOther,
+        CancellationToken cancellationToken)
+    {
+        EnsureProviderMatchesMode();
+
+        DbContext? owned = null;
+        AsyncServiceScope? scope = null;
+        try
+        {
+            var context = TryCreateContext(target);
+            if (context is null)
+            {
+                scope = _scopeFactory.CreateAsyncScope();
+                context = (DbContext)scope.Value.ServiceProvider.GetRequiredService(target.ContextType);
+                ApplyConnectionString(context, target);
+            }
+            else
+            {
+                owned = context;
+            }
+
+            if (target.Source is not null && DatabaseIdentity.Of(context) != target.Source)
+            {
+                throw new InvalidOperationException(
+                    $"Could not open a context of type {target.ContextType.Name} for the target database.");
+            }
+
+            await LoadTablesAsync(context, filter, throwOnFailure, sync, skipIfLoadedByOther, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (sync)
+            {
+                owned?.Dispose();
+                scope?.Dispose();
+            }
+            else
+            {
+                if (owned is not null)
+                {
+                    await owned.DisposeAsync().ConfigureAwait(false);
+                }
+
+                if (scope is not null)
+                {
+                    await scope.Value.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    private static DbContext? TryCreateContext(DatabaseTarget target)
+    {
+        foreach (var constructor in target.ContextType.GetConstructors())
+        {
+            var parameters = constructor.GetParameters();
+            if (parameters.Length == 1 && parameters[0].ParameterType.IsInstanceOfType(target.Options))
+            {
+                return (DbContext)constructor.Invoke([target.Options]);
+            }
+        }
+
+        return null;
+    }
+
+    private static void ApplyConnectionString(DbContext context, DatabaseTarget target)
+    {
+        if (target.Source is null
+            || target.ConnectionString is null
+            || !context.Database.IsRelational()
+            || DatabaseIdentity.Of(context) == target.Source)
+        {
+            return;
+        }
+
+        context.Database.GetDbConnection().ConnectionString = target.ConnectionString;
+    }
+
+    private async Task LoadTablesAsync(
+        DbContext context,
+        Func<LookupTableInfo, bool>? filter,
+        bool throwOnFailure,
+        bool sync,
+        bool skipIfLoadedByOther,
+        CancellationToken cancellationToken)
+    {
+        EnsureProviderMatchesMode();
+        var source = DatabaseIdentity.Of(context);
+        foreach (var table in LookupModelInfo.For(context.Model).Tables)
+        {
+            if (filter is null || filter(table))
+            {
+                await LoadTableAsync(context, source, table, throwOnFailure, sync, skipIfLoadedByOther, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
     private async Task LoadTableAsync(
         DbContext context,
+        string? source,
         LookupTableInfo table,
         bool throwOnFailure,
         bool sync,
@@ -176,7 +327,7 @@ public sealed class LookupTableLoader
             return;
         }
 
-        var key = LookupCacheKeys.For(_options.KeyPrefix, context.GetType(), table.EntityType.Name);
+        var key = LookupCacheKeys.For(_options.KeyPrefix, context.GetType(), table.EntityType.Name, source);
 
         if (sync)
         {
@@ -195,7 +346,7 @@ public sealed class LookupTableLoader
                     return;
                 }
 
-                await LoadTableCoreAsync(context, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
+                await LoadTableCoreAsync(context, source, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
             }
 
             return;
@@ -216,12 +367,13 @@ public sealed class LookupTableLoader
                 return;
             }
 
-            await LoadTableCoreAsync(context, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
+            await LoadTableCoreAsync(context, source, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
         }
     }
 
     private async Task LoadTableCoreAsync(
         DbContext context,
+        string? source,
         LookupTableInfo table,
         string key,
         string name,
@@ -245,7 +397,7 @@ public sealed class LookupTableLoader
                 return;
             }
 
-            var snapshot = new LookupSnapshot(table.ClrType, rows, DateTimeOffset.UtcNow, DatabaseIdentity.Of(context));
+            var snapshot = new LookupSnapshot(table.ClrType, rows, DateTimeOffset.UtcNow, source);
             if (await StoreAsync(key, generation, snapshot, sync).ConfigureAwait(false))
             {
                 _logger.LogDebug("Loaded {Count} rows of lookup table {Table}.", rows.Length, name);

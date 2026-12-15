@@ -53,15 +53,7 @@ public sealed class ConsistencyTests
     {
         await using var tenantA = await FileDatabase.CreateAsync("Tenant A country");
         await using var tenantB = await FileDatabase.CreateAsync("Tenant B country");
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddScoped<Tenant>();
-        services.AddDbContext<TestDbContext>((sp, o) => o
-            .UseSqlite(sp.GetRequiredService<Tenant>().ConnectionString ?? tenantA.ConnectionString)
-            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
-            .UseLookupReplica());
-        services.AddLookupReplica<TestDbContext>();
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = await BuildTenantProviderAsync(tenantA, tenantB, new CommandRecorder());
         await provider.GetRequiredService<LookupTableLoader>().LoadAllAsync<TestDbContext>(Ct);
 
         await using var scope = provider.CreateAsyncScope();
@@ -70,6 +62,92 @@ public sealed class ConsistencyTests
 
         Assert.Equal("Tenant B country", (await tenantBContext.Countries.SingleAsync(c => c.Code == "TR", Ct)).Name);
         Assert.Equal("Tenant A country", CachedName(provider));
+    }
+
+    [Fact]
+    public async Task Each_tenant_database_gets_its_own_cache_and_save_reloads_that_database()
+    {
+        await using var tenantA = await FileDatabase.CreateAsync("Tenant A country");
+        await using var tenantB = await FileDatabase.CreateAsync("Tenant B country");
+        var commands = new CommandRecorder();
+        await using var provider = await BuildTenantProviderAsync(tenantA, tenantB, commands);
+        var loader = provider.GetRequiredService<LookupTableLoader>();
+
+        await LoadTenantAsync(provider, loader, tenantA.ConnectionString);
+        await LoadTenantAsync(provider, loader, tenantB.ConnectionString);
+
+        commands.Clear();
+        Assert.Equal("Tenant A country", TenantName(provider, tenantA.ConnectionString));
+        Assert.Equal("Tenant B country", TenantName(provider, tenantB.ConnectionString));
+        Assert.Equal(0, commands.Count);
+        Assert.Equal("Tenant A country", CachedName(provider));
+
+        // SaveChanges on tenant B reloads only tenant B's cache entries.
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            scope.ServiceProvider.GetRequiredService<Tenant>().ConnectionString = tenantB.ConnectionString;
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            var turkiye = await db.Countries.AsTracking().SingleAsync(c => c.Code == "TR", Ct);
+            turkiye.Name = "Tenant B updated";
+            await db.SaveChangesAsync(Ct);
+        }
+
+        commands.Clear();
+        Assert.Equal("Tenant A country", TenantName(provider, tenantA.ConnectionString));
+        Assert.Equal("Tenant B updated", TenantName(provider, tenantB.ConnectionString));
+        Assert.Equal(0, commands.Count);
+        Assert.Equal("Tenant A country", CachedName(provider));
+
+        // An explicit reload of tenant B picks up a change made outside EF Core.
+        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(tenantB.ConnectionString))
+        {
+            await connection.OpenAsync(Ct);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE Countries SET Name = 'Tenant B outside' WHERE Code = 'TR'";
+            await command.ExecuteNonQueryAsync(Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            scope.ServiceProvider.GetRequiredService<Tenant>().ConnectionString = tenantB.ConnectionString;
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            await loader.ReloadAsync(db, [typeof(Country)], Ct);
+        }
+
+        commands.Clear();
+        Assert.Equal("Tenant A country", TenantName(provider, tenantA.ConnectionString));
+        Assert.Equal("Tenant B outside", TenantName(provider, tenantB.ConnectionString));
+        Assert.Equal(0, commands.Count);
+    }
+
+    private static async Task<ServiceProvider> BuildTenantProviderAsync(FileDatabase tenantA, FileDatabase tenantB, CommandRecorder commands)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddScoped<Tenant>();
+        services.AddDbContext<TestDbContext>((sp, o) => o
+            .UseSqlite(sp.GetRequiredService<Tenant>().ConnectionString ?? tenantA.ConnectionString)
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .UseLookupReplica()
+            .AddInterceptors(commands));
+        services.AddLookupReplica<TestDbContext>();
+        return services.BuildServiceProvider();
+    }
+
+    private static async Task LoadTenantAsync(IServiceProvider provider, LookupTableLoader loader, string connectionString)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<Tenant>().ConnectionString = connectionString;
+        var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+        await loader.LoadAllAsync(db, Ct);
+    }
+
+    private static string TenantName(IServiceProvider provider, string connectionString)
+    {
+        using var scope = provider.CreateScope();
+        scope.ServiceProvider.GetRequiredService<Tenant>().ConnectionString = connectionString;
+        var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+        return db.Countries.Single(c => c.Code == "TR").Name;
     }
 
     private static async Task<ServiceProvider> BuildAsync(Action<DbContextOptionsBuilder> configure)
@@ -99,8 +177,10 @@ public sealed class ConsistencyTests
     /// <summary>The name of TR as the cache holds it.</summary>
     private static string CachedName(IServiceProvider services)
     {
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
         var cache = services.GetRequiredService<ILookupCacheProvider>();
-        var key = LookupCacheKeys.For("lookupreplica", typeof(TestDbContext), typeof(Country).FullName!);
+        var key = LookupCacheKeys.For("lookupreplica", db, typeof(Country).FullName!);
         var snapshot = cache.Get(key) ?? throw new InvalidOperationException("Country is not cached.");
         return ((Country[])snapshot.Items).Single(c => c.Code == "TR").Name;
     }

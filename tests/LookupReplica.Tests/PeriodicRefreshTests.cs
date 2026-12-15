@@ -35,7 +35,7 @@ public sealed class PeriodicRefreshTests
             }
 
             var cache = host.Services.GetRequiredService<ILookupCacheProvider>();
-            var key = LookupCacheKeys.For("lookupreplica", typeof(TestDbContext), typeof(Country).FullName!);
+            var key = LookupCacheKeys.For("lookupreplica", host.NewContext(), typeof(Country).FullName!);
             var refreshed = false;
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
             while (DateTime.UtcNow < deadline)

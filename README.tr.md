@@ -61,8 +61,9 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
   `ExecuteDelete` o tabloyu yeniden yükler. Transaction içindeyse yükleme commit'i bekler, rollback cache'e hiç ulaşmaz.
 - **Yük altında güvenli.** Eşzamanlı yeniden yüklemelerde eski okuma yeniyi ezemez. Commit'ten sonra
   iptal edilen bir istek de cache'i yine yeniden yükler.
-- **Birden fazla veritabanını ayırt eder.** Bir veritabanından cache'lenen satırlar başka bir
-  veritabanına gelen sorguyu asla yanıtlamaz (örneğin tenant başına ayrı veritabanı).
+- **Her veritabanı için ayrı cache.** Her veritabanının (örneğin her tenant'ın) kendi cache
+  kopyası vardır. Bir değişiklik, kaydedildiği veritabanını yeniler; başka bir tenant'ın cache'ine
+  dokunmaz.
 - **Startup'ta yüklenir.** Tablolar uygulama ayağa kalkarken bir kez okunur.
 - **Güvenlik önlemleri.** `MaxRowCount`'tan fazla satırı olan tablo cache'lenmez. Yüklenemeyen
   tablonun sorguları veritabanına gider.
@@ -206,7 +207,7 @@ ve override edilemez; her sorgunun geçtiği tek nokta query compiler'dır.
 | `EF.Functions`, `EF.Property`, `FromSql`, kullanıcı tanımlı DB fonksiyonları | veritabanı |
 | `.BypassLookupCache()` | veritabanı |
 | Henüz yüklenmemiş, `MaxRowCount`'u aşan ya da yüklenemeyen tablo | veritabanı |
-| Satırların cache'lendiği veritabanından farklı bir veritabanına bağlı context | veritabanı |
+| Lookup tabloları henüz yüklenmemiş bir veritabanına bağlı context | veritabanı |
 
 ## Cache'in senkron kalması
 
@@ -222,6 +223,10 @@ ve override edilemez; her sorgunun geçtiği tek nokta query compiler'dır.
 ```csharp
 // Bu uygulamanın dışından yapılan bir değişiklikten sonra:
 await loader.ReloadAsync(typeof(AppDbContext), new[] { typeof(Country) });
+
+// Bir tenant'ın veritabanını yükleme veya yeniden yükleme:
+await loader.LoadAllAsync(tenantDb);
+await loader.ReloadAsync(tenantDb, new[] { typeof(Country) });
 ```
 
 ## Seçenekler
@@ -279,8 +284,10 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - **String karşılaştırma ve sıralama veritabanına değil .NET'e göre yapılır.** `c.Code == "tr"` bellekte
   büyük/küçük harfe duyarlıdır, SQL Server collation'ı ise duyarsız olabilir. `OrderBy(c => c.Name)`
   kolonun collation'ına göre değil, uygulamanın culture ayarına göre sıralar.
-- **Tenant başına ayrı veritabanı:** yalnızca tabloların yüklendiği veritabanı cache'lenir; diğer
-  tenant'ların sorguları veritabanına gider. Tenant başına cache yol haritasında.
+- **Tenant başına ayrı veritabanı.** Her veritabanının kendi cache kayıtları vardır; anahtarlar
+  bağlantı dizesinin parola içermeyen hash'i ile ayrılır. Bir tenant'ı `LoadAllAsync(tenantDb)` ile
+  yükleyin; `SaveChanges` kaydedilen tenant'ı yeniler. Tabloları henüz yüklenmemiş tenant'ın sorguları
+  veritabanına gider ve periyodik yenileme context'in varsayılan veritabanını yeniler.
 - **Global query filter'ı olan entity'ler henüz cache'lenmez.** Sorguları veritabanına gider.
 - **Kalıtım hiyerarşisinde kök tipi işaretleyin.** Türetilmiş tiplerin sorguları kökün satırlarından yanıtlanır.
 
@@ -301,7 +308,7 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - [x] `LookupReplica.StackExchangeRedis`: `Distributed` ve `Hybrid` modlar, pub/sub ile geçersiz kılma
 - [x] Bir tabloyu veritabanından yalnızca bir örneğin yüklemesi için distributed lock
 - [x] EF Core dışı değişiklikler için periyodik yenileme
-- [ ] Tenant veritabanı başına cache
+- [x] Tenant veritabanı başına cache
 - [ ] Global query filter desteği
 - [ ] Dönen entity'leri isteğe bağlı kopyalama
 - [ ] Metrikler ve OpenTelemetry

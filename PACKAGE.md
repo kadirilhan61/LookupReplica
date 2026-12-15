@@ -27,6 +27,7 @@ builder.Services.AddLookupReplica<AppDbContext>();
   async versions are answered from the cache.
 - Anything the cache cannot answer exactly as the database would goes to the database as usual.
 - `SaveChanges`, `ExecuteUpdate` and `ExecuteDelete` reload the table, after the transaction commits.
+- One cache per database: each tenant database has its own cache entries.
 - Turn on Debug logging for `LookupReplica` to see where each query was answered.
 
 ## Learn more
