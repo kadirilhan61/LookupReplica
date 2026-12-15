@@ -2,13 +2,18 @@
 
 # LookupReplica
 
-**Replicate your EF Core lookup tables into memory or Redis, and answer LINQ queries on them without touching the database.**
+**Free, open-source caching for EF Core lookup tables.**<br>
+Replicate countries, currencies, statuses and other reference data into memory (Redis next),
+and answer your existing LINQ queries on them without a database round trip.
 
 [![CI](https://github.com/kadirilhan61/LookupReplica/actions/workflows/ci.yml/badge.svg)](https://github.com/kadirilhan61/LookupReplica/actions/workflows/ci.yml)
 [![NuGet](https://img.shields.io/nuget/vpre/LookupReplica.EntityFrameworkCore.svg?label=nuget)](https://www.nuget.org/packages/LookupReplica.EntityFrameworkCore)
+[![NuGet downloads](https://img.shields.io/nuget/dt/LookupReplica.EntityFrameworkCore.svg?label=downloads)](https://www.nuget.org/packages/LookupReplica.EntityFrameworkCore)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010-512BD4)
 ![EF Core](https://img.shields.io/badge/EF%20Core-8%20%7C%209%20%7C%2010-512BD4)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+[![GitHub stars](https://img.shields.io/github/stars/kadirilhan61/LookupReplica?style=social)](https://github.com/kadirilhan61/LookupReplica/stargazers)
 
 **English** · [Türkçe](README.tr.md)
 
@@ -21,13 +26,29 @@ are read on almost every request and change a few times a year. LookupReplica ke
 them next to your application and serves your existing EF Core queries from that copy.
 
 ```csharp
-// Unchanged application code. With LookupReplica this runs in memory, with zero SQL.
+// Your existing EF Core query. With LookupReplica it runs in memory: no SQL, no round trip.
 var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 ```
+
+> [!TIP]
+> **LookupReplica is open source under the MIT license and free for any use, commercial included.**
+> If it saves your database some work, please **[⭐ star the repository](https://github.com/kadirilhan61/LookupReplica/stargazers)**.
+> Stars help other .NET developers find the project and keep it going.
 
 > **Status: early preview.** In-memory mode is complete and tested on EF Core 8, 9 and 10.
 > Redis (distributed and hybrid modes) is next. See the [roadmap](#roadmap). Feedback and
 > contributions are welcome.
+
+## Why LookupReplica?
+
+- **Your code stays the same.** No repository wrappers, no `GetOrCreate` calls around every query:
+  mark the table and keep writing LINQ.
+- **Correct before fast.** A query is answered from the cache only when the cache gives exactly the
+  answer the database would. Anything else goes to the database, as if LookupReplica were not there.
+- **Never stale after your own writes.** `SaveChanges`, `ExecuteUpdate` and `ExecuteDelete` reload
+  the table, after the transaction commits.
+- **You can see what it does.** One Debug log line per query says whether the cache answered it, or
+  why the database did.
 
 ## Features
 
@@ -35,9 +56,13 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 - **No query changes.** `Where`, `FirstOrDefault`, `ToList`, `Count`, `Any`, `Select`, `OrderBy`,
   joins between lookup tables, and their async versions are answered from the cache.
 - **Safe fallback.** Anything the cache cannot answer correctly goes to the database as usual:
-  navigation properties, `Include`, tracking queries, `EF.Functions`, raw SQL, joins with other tables.
+  navigation properties, `Include`, tracked entities, `EF.Functions`, raw SQL, joins with other tables.
 - **Stays in sync with EF Core.** `SaveChanges`, `ExecuteUpdate` and `ExecuteDelete` on a lookup
   table reload it. Inside a transaction the reload waits for the commit, and a rollback never reaches the cache.
+- **Safe under load.** Concurrent reloads never let an older read overwrite a newer one, and a request
+  canceled after its commit still reloads the cache.
+- **Multi-database aware.** Rows cached from one database never answer a query on another, for
+  example with one database per tenant.
 - **Loaded at startup.** Tables are read once while the host starts.
 - **Guard rails.** A table with more rows than `MaxRowCount` is not cached. A table that fails to load
   falls back to the database.
@@ -74,6 +99,7 @@ modelBuilder.Entity<Currency>().IsLookupTable();
 ```csharp
 builder.Services.AddDbContext<AppDbContext>(options => options
     .UseSqlServer(connectionString)
+    .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking) // recommended, see below
     .UseLookupReplica());
 
 builder.Services.AddLookupReplica<AppDbContext>(options =>
@@ -83,28 +109,41 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 });
 ```
 
+Entities from the cache cannot be tracked by EF Core, so a **tracking** query that returns entities
+goes to the database (one that returns scalars or projections, such as `Count` or `Select(c => c.Name)`,
+is still answered from the cache). Make no-tracking the default as above, or add `AsNoTracking()` to
+lookup queries. Load a row you are going to update with `AsTracking()`.
+
 **3. Query as usual**
 
 ```csharp
 var european = await db.Countries.Where(c => c.RegionId == 1).ToListAsync(); // cache
 var count    = await db.Countries.CountAsync();                               // cache
 var orders   = await db.Orders.Where(o => o.CountryId == 1).ToListAsync();   // database
+
+var row = await db.Countries.AsTracking().SingleAsync(c => c.Code == "TR");   // database, tracked
+row.Name = "Türkiye";
+await db.SaveChangesAsync();                                                  // Country is reloaded
 ```
 
-## Try the sample
+## Try the samples
 
-A console walkthrough on the EF Core InMemory provider shows every step: startup loading, cached
-queries, queries that go to the database and why, and reloads after `SaveChanges`.
-
-```bash
-dotnet run --project samples/LookupReplica.Sample
-```
-
-Prefer clicking? `samples/LookupReplica.WebSample` serves a test page at http://localhost:5080 with the
-cache content, the real database rows and the source of every query side by side.
+**Web demo.** A page that shows, for every row, the value in the database, the value in the cache and
+whether they match. Add, rename and delete countries, change one behind LookupReplica's back, and watch
+each action explained step by step.
 
 ```bash
 dotnet run --project samples/LookupReplica.WebSample
+```
+
+Then open http://localhost:5080. A manual test plan (Turkish) is in
+[samples/LookupReplica.WebSample/TEST-PLAN.tr.md](samples/LookupReplica.WebSample/TEST-PLAN.tr.md).
+
+**Console walkthrough.** The same story as a script: startup loading, cached queries, queries that go to
+the database and why, and reloads after `SaveChanges`.
+
+```bash
+dotnet run --project samples/LookupReplica.Sample
 ```
 
 ```
@@ -115,6 +154,8 @@ dotnet run --project samples/LookupReplica.WebSample
 ▶ 8. Insert with SaveChanges: the table is reloaded
     ↳ Loaded 5 rows of lookup table Country.
 ```
+
+Both samples use the EF Core InMemory provider, so they need no database.
 
 ## Seeing where a query was answered
 
@@ -151,12 +192,14 @@ and cannot be overridden; the query compiler is the one place every query passes
 | Async versions (`ToListAsync`, `FirstOrDefaultAsync`, `CountAsync`, `AsAsyncEnumerable`...) | cache |
 | Joins and subqueries between lookup tables | cache |
 | `AsNoTracking`, `TagWith`, `IgnoreQueryFilters` | cache (they do not change the result) |
+| A tracking query that returns scalars or projections without entities | cache |
+| A tracking query that returns entities, `AsTracking()` | database |
 | Navigation properties (`c.Region.Name`), `Include` | database |
-| `AsTracking()` (when you need to update the entity) | database |
 | Any query that also reads a non-lookup table | database |
 | `EF.Functions`, `EF.Property`, `FromSql`, user-defined DB functions | database |
 | `.BypassLookupCache()` | database |
 | A table that is not loaded yet, is over `MaxRowCount`, or failed to load | database |
+| A context connected to a different database than the one the rows were cached from | database |
 
 ## Keeping the cache in sync
 
@@ -166,7 +209,8 @@ and cannot be overridden; the query compiler is the one place every query passes
 | Same, inside `BeginTransaction` | Reloaded after `Commit`; dropped on `Rollback` |
 | Same, inside a `TransactionScope` | Reloaded when the scope commits |
 | `ExecuteUpdate(Async)` / `ExecuteDelete(Async)` | That table is reloaded |
-| Change made outside EF Core (SQL script, another service) | Call `LookupTableLoader.ReloadAsync(...)` (periodic refresh is on the roadmap) |
+| Change made outside EF Core (SQL script, another service, `Database.ExecuteSql`) | Call `LookupTableLoader.ReloadAsync(...)` (periodic refresh is on the roadmap) |
+| A `DbTransaction` you passed to `UseTransaction` and commit yourself | EF Core does not see that commit: call `ReloadAsync(...)` after it |
 
 ```csharp
 // After a change made outside this application:
@@ -196,12 +240,15 @@ on every query; in `Hybrid` mode they come from the local copy, and Redis keeps 
 
 ## Things to know
 
-- **Cached entities are not tracked.** To update a lookup row, load it with `AsTracking()`, which goes to
-  the database. A default tracking query on a lookup table is answered from the cache, untracked.
-- **Treat cached entities as read-only.** Every query returns the same cached instances; changing one
-  without saving changes what other queries see.
-- **String comparison follows C#, not the database.** `c.Code == "tr"` is case-sensitive in memory, while
-  a SQL Server collation may ignore case.
+- **Tracked entities come from the database.** See [Quick start](#quick-start): make no-tracking the
+  default, or use `AsNoTracking()` on lookup queries.
+- **Treat cached entities as read-only.** No-tracking queries return the same cached instances;
+  changing one without saving changes what other queries see.
+- **String comparison and ordering follow .NET, not the database.** `c.Code == "tr"` is case-sensitive in
+  memory while a SQL Server collation may ignore case, and `OrderBy(c => c.Name)` sorts with the current
+  culture rather than the column's collation.
+- **One database per tenant:** only the database the tables were loaded from is cached; queries on the
+  other tenants' databases go to the database. Per-tenant caches are on the roadmap.
 - **Entities with a global query filter are not cached yet.** Their queries go to the database.
 - **Mark the root of an inheritance hierarchy.** Queries on derived types are answered from the root's rows.
 
@@ -222,21 +269,51 @@ on every query; in `Hybrid` mode they come from the local copy, and Redis keeps 
 - [ ] `LookupReplica.StackExchangeRedis`: `Distributed` and `Hybrid` modes, pub/sub invalidation
 - [ ] Distributed lock so that only one instance loads a table from the database
 - [ ] Periodic refresh for changes made outside EF Core
+- [ ] A cache per tenant database
 - [ ] Global query filters
 - [ ] Optional cloning of returned entities
 - [ ] Metrics and OpenTelemetry
 - [ ] Compiled expression cache for faster in-memory queries
 
-## Contributing
+Want one of these sooner? Open an issue or vote on an existing one with 👍.
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+## Open source and community
+
+LookupReplica is built in the open and welcomes contributions of every size: a bug report, a
+documentation fix, a test, or a whole feature from the roadmap.
+
+- 🐛 **Found a bug or have an idea?** [Open an issue](https://github.com/kadirilhan61/LookupReplica/issues/new/choose).
+- 💬 **Questions and ideas:** [GitHub Discussions](https://github.com/kadirilhan61/LookupReplica/discussions).
+- 🛠️ **Want to contribute?** Start with [CONTRIBUTING.md](CONTRIBUTING.md) and issues labeled
+  [`good first issue`](https://github.com/kadirilhan61/LookupReplica/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+- 🔒 **Security issue?** Please report it privately, as described in [SECURITY.md](SECURITY.md).
+- 🤝 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```bash
+git clone https://github.com/kadirilhan61/LookupReplica.git
+cd LookupReplica
 dotnet test   # runs the tests on .NET 8, 9 and 10
 ```
 
-If LookupReplica is useful to you, a ⭐ on GitHub helps others find it.
+### Support the project
+
+- ⭐ **Star the repository**: it is the simplest way to help others discover LookupReplica.
+- 📣 **Share it** with your team, or write about how you use it.
+- 🧪 **Try the preview** and tell us what is missing.
+
+### Contributors
+
+<a href="https://github.com/kadirilhan61/LookupReplica/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=kadirilhan61/LookupReplica" alt="Contributors">
+</a>
+
+### Star history
+
+<a href="https://star-history.com/#kadirilhan61/LookupReplica&Date">
+  <img src="https://api.star-history.com/svg?repos=kadirilhan61/LookupReplica&type=Date" alt="Star history chart" width="600">
+</a>
 
 ## License
 
-[MIT](LICENSE) © Kadir İlhan
+LookupReplica is open source software licensed under the [MIT License](LICENSE).
+© Kadir İlhan and contributors.

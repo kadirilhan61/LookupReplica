@@ -49,9 +49,11 @@ internal static class LookupChangeSynchronizer
         }
     }
 
-    public static Task SaveCompletedAsync(DbContext context, CancellationToken cancellationToken)
+    // The async reloads take no cancellation token: they run after the change was committed, and
+    // stopping halfway would leave stale rows in the cache.
+    public static Task SaveCompletedAsync(DbContext context)
         => TakeSaving(context) is { } changed
-            ? TablesChangedAsync(context, changed, cancellationToken)
+            ? TablesChangedAsync(context, changed)
             : Task.CompletedTask;
 
     public static void SaveFailed(DbContext context) => TakeSaving(context);
@@ -64,9 +66,9 @@ internal static class LookupChangeSynchronizer
         }
     }
 
-    public static Task TablesChangedAsync(DbContext context, IReadOnlyCollection<string> tables, CancellationToken cancellationToken)
+    public static Task TablesChangedAsync(DbContext context, IReadOnlyCollection<string> tables)
         => LookupReplicaRuntime.From(context) is { } runtime && !DeferUntilCommit(context, runtime, tables)
-            ? runtime.Loader.ReloadChangedAsync(context.GetType(), tables, cancellationToken)
+            ? runtime.Loader.ReloadChangedAsync(context.GetType(), tables)
             : Task.CompletedTask;
 
     public static void TransactionCommitted(DbContext context)
@@ -77,9 +79,9 @@ internal static class LookupChangeSynchronizer
         }
     }
 
-    public static Task TransactionCommittedAsync(DbContext context, CancellationToken cancellationToken)
+    public static Task TransactionCommittedAsync(DbContext context)
         => TakePending(context) is { } pending && LookupReplicaRuntime.From(context) is { } runtime
-            ? runtime.Loader.ReloadChangedAsync(context.GetType(), pending, cancellationToken)
+            ? runtime.Loader.ReloadChangedAsync(context.GetType(), pending)
             : Task.CompletedTask;
 
     public static void TransactionRolledBack(DbContext context) => TakePending(context);

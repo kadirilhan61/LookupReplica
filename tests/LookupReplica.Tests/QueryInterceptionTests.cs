@@ -128,6 +128,55 @@ public sealed class QueryInterceptionTests
     }
 
     [Fact]
+    public async Task A_tracking_query_that_returns_entities_goes_to_the_database_so_updates_are_saved()
+    {
+        await using var host = await TestHost.CreateAsync(tracking: QueryTrackingBehavior.TrackAll);
+        var context = host.NewContext();
+
+        var turkiye = context.Countries.First(c => c.Code == "TR");
+        turkiye.Name = "Edited";
+        var saved = context.SaveChanges();
+        host.Commands.Clear();
+
+        Assert.Equal(1, saved);
+        Assert.Equal("Edited", host.NewContext().Countries.Where(c => c.Code == "TR").Select(c => c.Name).Single());
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task A_tracking_query_that_returns_no_entities_is_served_from_the_cache()
+    {
+        await using var host = await TestHost.CreateAsync(tracking: QueryTrackingBehavior.TrackAll);
+        var context = host.NewContext();
+
+        var count = await context.Countries.CountAsync(Ct);
+        var any = context.Countries.Any(c => c.Code == "JP");
+        var names = context.Countries.OrderBy(c => c.Id).Select(c => c.Name).ToList();
+        var pairs = await context.Countries.OrderBy(c => c.Id).Select(c => new { c.Code, c.Name }).ToListAsync(Ct);
+        var noTracking = context.Countries.AsNoTracking().First(c => c.Code == "FR");
+
+        Assert.Equal(3, count);
+        Assert.True(any);
+        Assert.Equal(new[] { "Türkiye", "France", "Japan" }, names);
+        Assert.Equal("TR", pairs[0].Code);
+        Assert.Equal("France", noTracking.Name);
+        Assert.Equal(0, host.Commands.Count);
+        Assert.Empty(context.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task A_tracking_projection_that_holds_an_entity_goes_to_the_database()
+    {
+        await using var host = await TestHost.CreateAsync(tracking: QueryTrackingBehavior.TrackAll);
+        var context = host.NewContext();
+
+        var wrapped = context.Countries.Where(c => c.Code == "TR").Select(c => new { Country = c, c.Code }).Single();
+
+        Assert.Equal(EntityState.Unchanged, context.Entry(wrapped.Country).State);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    [Fact]
     public async Task AsTracking_goes_to_the_database_and_tracks()
     {
         await using var host = await TestHost.CreateAsync();

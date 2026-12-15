@@ -20,6 +20,9 @@ public sealed class LookupTableLoader
 
     private static readonly ConcurrentDictionary<Type, RowLoader> RowLoaders = new();
 
+    private readonly ConcurrentDictionary<string, KeyState> _keys = new(StringComparer.Ordinal);
+    private long _sequence;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILookupCacheProvider _cache;
     private readonly LookupReplicaOptions _options;
@@ -80,9 +83,13 @@ public sealed class LookupTableLoader
             .GetAwaiter().GetResult();
     }
 
-    /// <summary>Reloads tables after a change. Never throws: a table that cannot be reloaded is dropped from the cache.</summary>
-    internal Task ReloadChangedAsync(Type contextType, IReadOnlyCollection<string> tableNames, CancellationToken cancellationToken)
-        => SafelyAsync(() => LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: false, cancellationToken), contextType);
+    /// <summary>
+    /// Reloads tables after a change. Never throws and cannot be canceled: the change is already
+    /// committed, so stopping halfway would leave stale rows in the cache. A table that cannot be
+    /// reloaded is dropped from the cache.
+    /// </summary>
+    internal Task ReloadChangedAsync(Type contextType, IReadOnlyCollection<string> tableNames)
+        => SafelyAsync(() => LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: false, CancellationToken.None), contextType);
 
     /// <summary>Reloads tables after a change. Never throws: a table that cannot be reloaded is dropped from the cache.</summary>
     internal void ReloadChanged(Type contextType, IReadOnlyCollection<string> tableNames)
@@ -104,7 +111,7 @@ public sealed class LookupTableLoader
         {
             await load().ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
         {
             _logger.LogError(exception, "Could not reload changed lookup tables of {Context}.", contextType.Name);
         }
@@ -165,6 +172,9 @@ public sealed class LookupTableLoader
         }
 
         var key = LookupCacheKeys.For(_options.KeyPrefix, context.GetType(), table.EntityType.Name);
+
+        // A load that starts later reads newer rows, so only it may replace what an earlier load stored.
+        var generation = Interlocked.Increment(ref _sequence);
         try
         {
             var loadRows = RowLoaders.GetOrAdd(table.ClrType, CreateRowLoader);
@@ -175,27 +185,25 @@ public sealed class LookupTableLoader
                     "Lookup table {Table} has more than {MaxRowCount} rows and is not cached; its queries go to the database.",
                     name,
                     _options.MaxRowCount);
-                await RemoveAsync(key, sync).ConfigureAwait(false);
+                await StoreAsync(key, generation, snapshot: null, sync).ConfigureAwait(false);
                 return;
             }
 
-            var snapshot = new LookupSnapshot(table.ClrType, rows, DateTimeOffset.UtcNow);
-            if (sync)
+            var snapshot = new LookupSnapshot(table.ClrType, rows, DateTimeOffset.UtcNow, DatabaseIdentity.Of(context));
+            if (await StoreAsync(key, generation, snapshot, sync).ConfigureAwait(false))
             {
-                _cache.Set(key, snapshot);
+                _logger.LogDebug("Loaded {Count} rows of lookup table {Table}.", rows.Length, name);
             }
             else
             {
-                await _cache.SetAsync(key, snapshot, cancellationToken).ConfigureAwait(false);
+                _logger.LogDebug("Skipped an older load of lookup table {Table}: a newer one is already cached.", name);
             }
-
-            _logger.LogDebug("Loaded {Count} rows of lookup table {Table}.", rows.Length, name);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
         {
             // A stale snapshot would serve wrong data; without one, queries go to the database.
-            await RemoveAsync(key, sync).ConfigureAwait(false);
-            if (throwOnFailure)
+            await StoreAsync(key, generation, snapshot: null, sync).ConfigureAwait(false);
+            if (throwOnFailure || exception is OperationCanceledException)
             {
                 throw;
             }
@@ -204,15 +212,55 @@ public sealed class LookupTableLoader
         }
     }
 
-    private async Task RemoveAsync(string key, bool sync)
+    /// <summary>
+    /// Stores <paramref name="snapshot"/>, or removes the table when it is <see langword="null"/>, unless a
+    /// load that started later already stored its result. Returns whether the cache was changed.
+    /// </summary>
+    private async Task<bool> StoreAsync(string key, long generation, LookupSnapshot? snapshot, bool sync)
     {
+        var state = _keys.GetOrAdd(key, static _ => new KeyState());
         if (sync)
         {
-            _cache.Remove(key);
+            state.Gate.Wait();
         }
         else
         {
-            await _cache.RemoveAsync(key).ConfigureAwait(false);
+            await state.Gate.WaitAsync().ConfigureAwait(false);
+        }
+
+        try
+        {
+            if (generation < state.Stored)
+            {
+                return false;
+            }
+
+            state.Stored = generation;
+            if (snapshot is null)
+            {
+                if (sync)
+                {
+                    _cache.Remove(key);
+                }
+                else
+                {
+                    await _cache.RemoveAsync(key).ConfigureAwait(false);
+                }
+            }
+            else if (sync)
+            {
+                _cache.Set(key, snapshot);
+            }
+            else
+            {
+                await _cache.SetAsync(key, snapshot).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+        finally
+        {
+            state.Gate.Release();
         }
     }
 
@@ -244,6 +292,17 @@ public sealed class LookupTableLoader
             return null;
         }
 
-        return sync ? query.ToArray() : await query.ToArrayAsync(cancellationToken).ConfigureAwait(false);
+        // Rows added between the count and the read must not lift the table over the limit.
+        var rows = sync ? query.ToArray() : await query.ToArrayAsync(cancellationToken).ConfigureAwait(false);
+        return rows.Length > maxRowCount ? null : rows;
+    }
+
+    private sealed class KeyState
+    {
+        /// <summary>Lets one load at a time write a table's key.</summary>
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+
+        /// <summary>The generation of the load whose result the cache holds.</summary>
+        public long Stored { get; set; }
     }
 }

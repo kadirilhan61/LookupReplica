@@ -48,6 +48,9 @@ internal sealed class LookupQueryAnalyzer : ExpressionVisitor
     /// <summary>The query was tagged with <see cref="LookupReplicaQueryableExtensions.BypassLookupCache{T}"/>.</summary>
     public bool Bypass { get; private set; }
 
+    /// <summary>The query has <c>AsNoTracking()</c> or <c>AsNoTrackingWithIdentityResolution()</c>.</summary>
+    public bool NoTracking { get; private set; }
+
     /// <summary>The query is LookupReplica's own load of a table.</summary>
     public bool IsLoad { get; private set; }
 
@@ -108,6 +111,9 @@ internal sealed class LookupQueryAnalyzer : ExpressionVisitor
                 Bypass |= tag is LookupReplicaQueryableExtensions.BypassTag or LookupReplicaQueryableExtensions.LoadTag;
                 IsLoad |= tag is LookupReplicaQueryableExtensions.LoadTag;
             }
+
+            NoTracking |= method.Name is nameof(EntityFrameworkQueryableExtensions.AsNoTracking)
+                or nameof(EntityFrameworkQueryableExtensions.AsNoTrackingWithIdentityResolution);
         }
         else if (declaringType != typeof(Queryable) && declaringType != typeof(Enumerable) && IsEntityFrameworkMethod(method))
         {

@@ -35,7 +35,13 @@ public sealed class TestHost : IAsyncDisposable
 
     public LookupTableLoader Loader => _services.GetRequiredService<LookupTableLoader>();
 
-    public static async Task<TestHost> CreateAsync(Action<LookupReplicaOptions>? configure = null, bool load = true)
+    /// <param name="configure">Configures LookupReplica.</param>
+    /// <param name="load">Loads the lookup tables before returning.</param>
+    /// <param name="tracking">The context's default tracking: NoTracking, as recommended for LookupReplica.</param>
+    public static async Task<TestHost> CreateAsync(
+        Action<LookupReplicaOptions>? configure = null,
+        bool load = true,
+        QueryTrackingBehavior tracking = QueryTrackingBehavior.NoTracking)
     {
         var connectionString = $"Data Source=file:lookupreplica-{Guid.NewGuid():N}?mode=memory&cache=shared";
         var keepAlive = new SqliteConnection(connectionString);
@@ -63,6 +69,7 @@ public sealed class TestHost : IAsyncDisposable
         services.AddSingleton<CommandRecorder>();
         services.AddDbContext<TestDbContext>((sp, options) => options
             .UseSqlite(connectionString)
+            .UseQueryTrackingBehavior(tracking)
             .UseLookupReplica()
             .AddInterceptors(sp.GetRequiredService<CommandRecorder>()));
         services.AddLookupReplica<TestDbContext>(configure);

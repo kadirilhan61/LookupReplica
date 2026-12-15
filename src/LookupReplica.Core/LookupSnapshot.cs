@@ -8,6 +8,16 @@ public sealed class LookupSnapshot
     /// <param name="items">The rows: an array whose element type is exactly <paramref name="entityType"/>.</param>
     /// <param name="loadedAt">When the rows were read from the database.</param>
     public LookupSnapshot(Type entityType, Array items, DateTimeOffset loadedAt)
+        : this(entityType, items, loadedAt, source: null)
+    {
+    }
+
+    /// <summary>Creates a snapshot that remembers which database it was read from.</summary>
+    /// <param name="entityType">The CLR type of the table's entity.</param>
+    /// <param name="items">The rows: an array whose element type is exactly <paramref name="entityType"/>.</param>
+    /// <param name="loadedAt">When the rows were read from the database.</param>
+    /// <param name="source">Identifies the database the rows were read from; see <see cref="Source"/>.</param>
+    public LookupSnapshot(Type entityType, Array items, DateTimeOffset loadedAt, string? source)
     {
         ArgumentNullException.ThrowIfNull(entityType);
         ArgumentNullException.ThrowIfNull(items);
@@ -22,6 +32,7 @@ public sealed class LookupSnapshot
         EntityType = entityType;
         Items = items;
         LoadedAt = loadedAt;
+        Source = source;
     }
 
     /// <summary>The CLR type of the table's entity.</summary>
@@ -35,4 +46,11 @@ public sealed class LookupSnapshot
 
     /// <summary>When the rows were read from the database.</summary>
     public DateTimeOffset LoadedAt { get; }
+
+    /// <summary>
+    /// Identifies the database the rows were read from (a hash of its connection string, without
+    /// passwords), or <see langword="null"/> when the provider has no connection string. A query from a
+    /// context connected to another database is not answered from this snapshot.
+    /// </summary>
+    public string? Source { get; }
 }

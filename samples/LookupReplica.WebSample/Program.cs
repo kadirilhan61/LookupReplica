@@ -22,6 +22,9 @@ builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning);
 
 builder.Services.AddDbContext<ShopDbContext>(options => options
     .UseInMemoryDatabase(SeedData.DatabaseName, SeedData.Root)
+    // Recommended with LookupReplica: entities from the cache cannot be tracked, so a tracking
+    // query that returns entities goes to the database. Use AsTracking() to load a row you will update.
+    .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
     .UseLookupReplica());
 
 builder.Services.AddLookupReplica<ShopDbContext>(options =>
@@ -87,8 +90,8 @@ api.MapGet("/database/countries", async (ShopDbContext db) =>
 
 api.MapPost("/countries", async (CountryInput input, ShopDbContext db) =>
 {
-    var code = input.Code.Trim().ToUpperInvariant();
-    if (code.Length != 2 || string.IsNullOrWhiteSpace(input.Name))
+    var code = (input.Code ?? "").Trim().ToUpperInvariant();
+    if (code.Length != 2 || !code.All(char.IsAsciiLetter) || string.IsNullOrWhiteSpace(input.Name))
     {
         return Error(StatusCodes.Status400BadRequest, "Code must have 2 letters and name must not be empty");
     }
@@ -113,6 +116,11 @@ api.MapPost("/countries", async (CountryInput input, ShopDbContext db) =>
 
 api.MapPut("/countries/{code}", async (string code, RenameInput input, ShopDbContext db) =>
 {
+    if (string.IsNullOrWhiteSpace(input.Name))
+    {
+        return Error(StatusCodes.Status400BadRequest, "Name must not be empty");
+    }
+
     var wanted = code.ToUpperInvariant();
     var country = await db.Countries.AsTracking().SingleOrDefaultAsync(c => c.Code == wanted);
     if (country is null)
@@ -143,6 +151,11 @@ api.MapDelete("/countries/{code}", async (string code, ShopDbContext db) =>
 
 api.MapPost("/outside/countries/{code}/rename", async (string code, RenameInput input) =>
 {
+    if (string.IsNullOrWhiteSpace(input.Name))
+    {
+        return Error(StatusCodes.Status400BadRequest, "Name must not be empty");
+    }
+
     var wanted = code.ToUpperInvariant();
     await using var plain = SeedData.CreatePlainContext();
     var country = await plain.Countries.SingleOrDefaultAsync(c => c.Code == wanted);
@@ -184,15 +197,26 @@ api.MapGet("/cache", (ShopDbContext db, ILookupCacheProvider cache, LookupReplic
         })
         .ToList()));
 
+// Every lookup table compared row by row: in the database, in the cache, and whether they match.
+api.MapGet("/status", async (ShopDbContext db, ILookupCacheProvider cache, LookupReplicaOptions options) =>
+    Reply(new[]
+    {
+        await TableStatus.ForAsync(db.Countries, db, cache, options),
+        await TableStatus.ForAsync(db.Regions, db, cache, options),
+        await TableStatus.ForAsync(db.Currencies, db, cache, options),
+        await TableStatus.ForAsync(db.Statuses, db, cache, options),
+    }));
+
 api.MapGet("/log", (QueryLog log) => Results.Ok(log.Recent));
 
-app.Run("http://localhost:5080");
+// Another port: dotnet run --project samples/LookupReplica.WebSample -- --urls http://localhost:5081
+app.Run(app.Configuration["urls"] ?? "http://localhost:5080");
 
 static IResult Reply(object? data) => Results.Ok(new { data, queries = QueryLog.RequestEntries() });
 
 static IResult Error(int status, string message)
     => Results.Json(new { error = message, queries = QueryLog.RequestEntries() }, statusCode: status);
 
-internal sealed record CountryInput(string Code, string Name, int RegionId, int CurrencyId);
+internal sealed record CountryInput(string? Code, string? Name, int RegionId, int CurrencyId);
 
-internal sealed record RenameInput(string Name);
+internal sealed record RenameInput(string? Name);
