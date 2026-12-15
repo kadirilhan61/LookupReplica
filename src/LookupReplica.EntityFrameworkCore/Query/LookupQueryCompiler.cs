@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Linq.Expressions;
 using System.Reflection;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
@@ -74,7 +75,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         var result = _inner.ExecuteAsync<TResult>(query, cancellationToken);
         if (plan.MutatedTables is not null && result is Task<int> affectedRows)
         {
-            return (TResult)(object)SyncAfterBulkChangeAsync(affectedRows, plan.MutatedTables, cancellationToken);
+            return (TResult)(object)SyncAfterBulkChangeAsync(affectedRows, plan.MutatedTables);
         }
 
         return result;
@@ -91,12 +92,12 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         => _inner.PrecompileQuery<TResult>(query, async);
 #endif
 
-    private async Task<int> SyncAfterBulkChangeAsync(Task<int> affectedRows, IReadOnlyCollection<string> tables, CancellationToken cancellationToken)
+    private async Task<int> SyncAfterBulkChangeAsync(Task<int> affectedRows, IReadOnlyCollection<string> tables)
     {
         var count = await affectedRows.ConfigureAwait(false);
         if (count > 0)
         {
-            await LookupChangeSynchronizer.TablesChangedAsync(_currentContext.Context, tables, cancellationToken).ConfigureAwait(false);
+            await LookupChangeSynchronizer.TablesChangedAsync(_currentContext.Context, tables).ConfigureAwait(false);
         }
 
         return count;
@@ -133,7 +134,10 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         var reason = analysis.Bypass ? "BypassLookupCache() was used"
             : analysis.UnsupportedReason
             ?? (analysis.Roots.Count == 0 ? "the query reads no table" : null)
-            ?? (async && !InMemoryQueryExecutor.SupportsAsyncResult(resultType) ? $"async result {resultType.Name} is not supported" : null);
+            ?? (async && !InMemoryQueryExecutor.SupportsAsyncResult(resultType) ? $"async result {resultType.Name} is not supported" : null)
+            ?? (IsTracking(context, analysis) && lookups.ReturnsEntities(resultType)
+                ? "a tracking query returns entities, which the cache cannot track; add AsNoTracking() to read them from the cache"
+                : null);
         if (reason is not null)
         {
             LogDatabase(runtime, reason);
@@ -142,6 +146,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
 
         var sources = new Dictionary<IEntityType, IQueryable>(analysis.Roots.Count);
         IQueryProvider? provider = null;
+        var database = DatabaseIdentity.Of(context);
         foreach (var (entityType, table) in analysis.Roots)
         {
             var snapshot = runtime.Cache.Get(runtime.GetKey(context.GetType(), table.EntityType));
@@ -149,6 +154,13 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             {
                 // Not loaded yet, too large, or failed to load: the database answers.
                 LogDatabase(runtime, $"{table.EntityType.DisplayName()} is not in the cache");
+                return default;
+            }
+
+            if (snapshot.Source != database)
+            {
+                // For example one database per tenant: the cached rows belong to another tenant.
+                LogDatabase(runtime, $"{table.EntityType.DisplayName()} was cached from another database");
                 return default;
             }
 
@@ -166,6 +178,10 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
 
         return new QueryPlan(new LookupQueryRewriter(sources).Visit(query), provider, null);
     }
+
+    /// <summary>Whether EF Core would track the entities this query returns.</summary>
+    private static bool IsTracking(DbContext context, LookupQueryAnalyzer analysis)
+        => !analysis.NoTracking && context.ChangeTracker.QueryTrackingBehavior == QueryTrackingBehavior.TrackAll;
 
     private static void LogDatabase(LookupReplicaRuntime runtime, string reason)
     {
