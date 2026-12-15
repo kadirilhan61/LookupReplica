@@ -20,6 +20,8 @@ namespace LookupReplica.Internal;
 internal sealed class LookupQueryCompiler : IQueryCompiler
 {
     private static readonly MethodInfo OfTypeMethod = typeof(Enumerable).GetMethod(nameof(Enumerable.OfType))!;
+    private static readonly MethodInfo CloneQueryableMethod =
+        typeof(LookupQueryCompiler).GetMethod(nameof(CloneQueryable), BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly ConcurrentDictionary<Type, MethodInfo> WhereMethods = new();
 
     private static readonly MethodInfo WhereMethod = typeof(Queryable).GetMethods()
@@ -156,6 +158,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         var sources = new Dictionary<IEntityType, IQueryable>(analysis.Roots.Count);
         IQueryProvider? provider = null;
         var database = DatabaseIdentity.Of(context);
+        var clone = runtime.Options.CloneReturnedEntities && lookups.ReturnsEntities(resultType);
         foreach (var (entityType, table) in analysis.Roots)
         {
             var snapshot = runtime.Cache.Get(runtime.GetKey(context.GetType(), table.EntityType, database));
@@ -173,7 +176,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
                 return default;
             }
 
-            var source = CreateQueryable(snapshot, entityType.ClrType);
+            var source = CreateQueryable(snapshot, entityType, clone ? context.Model : null);
             var filter = LookupQueryFilters.Build(
                 entityType,
                 context,
@@ -224,15 +227,27 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         return (IQueryable)method.Invoke(null, [source, filter])!;
     }
 
-    private static IQueryable CreateQueryable(LookupSnapshot snapshot, Type clrType)
+    private static IQueryable CreateQueryable(LookupSnapshot snapshot, IEntityType entityType, IModel? cloneModel)
     {
+        var clrType = entityType.ClrType;
         // A query on a derived type of a cached hierarchy reads the root type's rows.
         var rows = snapshot.EntityType == clrType
             ? snapshot.Items
             : (IEnumerable)OfTypeMethod.MakeGenericMethod(clrType).Invoke(null, [snapshot.Items])!;
 
+        if (cloneModel is not null)
+        {
+            return (IQueryable)CloneQueryableMethod
+                .MakeGenericMethod(clrType)
+                .Invoke(null, [rows, entityType, cloneModel])!;
+        }
+
         return Queryable.AsQueryable(rows);
     }
+
+    private static IQueryable CloneQueryable<T>(IEnumerable<T> rows, IEntityType entityType, IModel model)
+        where T : class
+        => Queryable.AsQueryable(rows.Select(row => (T)LookupEntityCloner.Clone(row, entityType, model)));
 
     private readonly record struct QueryPlan(
         Expression? CacheQuery,

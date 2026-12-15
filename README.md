@@ -65,6 +65,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
   snapshots. A change reloads the database it was saved to, never another tenant's cache.
 - **Global query filters.** Filtered lookup tables are cached with all their rows; EF Core's query
   filter, with the current context's values, is applied to the cached rows.
+- **Optional cloning.** Set `CloneReturnedEntities` to return copies of cached entities, so changing
+  a query result never changes the cache or another query's result.
 - **Loaded at startup.** Tables are read once while the host starts.
 - **Guard rails.** A table with more rows than `MaxRowCount` is not cached. A table that fails to load
   falls back to the database.
@@ -242,6 +244,7 @@ await loader.ReloadAsync(tenantDb, new[] { typeof(Country) });
 | `LoadOnStartup` | `true` | Load every lookup table when the host starts |
 | `ThrowOnLoadFailure` | `false` | Throw instead of logging when a table cannot be loaded |
 | `RefreshInterval` | `null` | How often to reload every lookup table in the background for changes made outside EF Core; `null` disables it |
+| `CloneReturnedEntities` | `false` | Return copies of cached entities so callers can change them without changing the cache |
 
 ## Cache modes
 
@@ -282,8 +285,10 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 
 - **Tracked entities come from the database.** See [Quick start](#quick-start): make no-tracking the
   default, or use `AsNoTracking()` on lookup queries.
-- **Treat cached entities as read-only.** No-tracking queries return the same cached instances;
-  changing one without saving changes what other queries see.
+- **Treat cached entities as read-only by default.** No-tracking queries return the same cached
+  instances; changing one without saving changes what other queries see. Set
+  `CloneReturnedEntities = true` if callers need to change returned entities; each query then gets
+  its own copies, including owned objects and collections.
 - **String comparison and ordering follow .NET, not the database.** `c.Code == "tr"` is case-sensitive in
   memory while a SQL Server collation may ignore case, and `OrderBy(c => c.Name)` sorts with the current
   culture rather than the column's collation.
@@ -315,7 +320,7 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - [x] Periodic refresh for changes made outside EF Core
 - [x] A cache per tenant database
 - [x] Global query filters
-- [ ] Optional cloning of returned entities
+- [x] Optional cloning of returned entities
 - [ ] Metrics and OpenTelemetry
 - [ ] Compiled expression cache for faster in-memory queries
 

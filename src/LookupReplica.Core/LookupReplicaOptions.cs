@@ -35,4 +35,11 @@ public sealed class LookupReplicaOptions
     /// the others reuse its snapshot.
     /// </summary>
     public TimeSpan? RefreshInterval { get; set; }
+
+    /// <summary>
+    /// Return a copy of each cached entity instead of the cached instance itself. Use this when
+    /// callers may change the entities they read without saving them; changes to a copy never reach
+    /// the cache or other queries. Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool CloneReturnedEntities { get; set; }
 }

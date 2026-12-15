@@ -66,6 +66,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
   dokunmaz.
 - **Global query filter'lar.** Filter'lı lookup tabloları tüm satırlarıyla cache'lenir; EF Core'un
   query filter'ı cache'teki satırlara güncel context'in değerleriyle uygulanır.
+- **İsteğe bağlı kopyalama.** `CloneReturnedEntities` ayarını açarak dönen entity'lerin kopyasını
+  alın; böylece bir sorgu sonucunu değiştirmek cache'i ya da başka sorguların sonucunu etkilemez.
 - **Startup'ta yüklenir.** Tablolar uygulama ayağa kalkarken bir kez okunur.
 - **Güvenlik önlemleri.** `MaxRowCount`'tan fazla satırı olan tablo cache'lenmez. Yüklenemeyen
   tablonun sorguları veritabanına gider.
@@ -243,6 +245,7 @@ await loader.ReloadAsync(tenantDb, new[] { typeof(Country) });
 | `LoadOnStartup` | `true` | Uygulama ayağa kalkarken tüm lookup tablolarını yükle |
 | `ThrowOnLoadFailure` | `false` | Yüklenemeyen tabloda loglamak yerine hata fırlat |
 | `RefreshInterval` | `null` | EF Core dışı değişiklikler için tüm lookup tablolarını arka planda ne sıklıkla yeniden yükleyeceği; `null` kapatır |
+| `CloneReturnedEntities` | `false` | Cache'ten dönen entity'lerin kopyasını döndür; böylece çağıranlar cache'i değiştirmeden entity'leri değiştirebilir |
 
 ## Cache modları
 
@@ -283,8 +286,10 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 
 - **Takip edilen entity'ler veritabanından gelir.** [Hızlı başlangıç](#hızlı-başlangıç) bölümüne bakın:
   varsayılanı no-tracking yapın ya da lookup sorgularında `AsNoTracking()` kullanın.
-- **Cache'ten gelen entity'lere salt okunur davranın.** No-tracking sorgular cache'teki aynı nesneleri
-  döndürür; birini kaydetmeden değiştirmek, diğer sorguların gördüğünü de değiştirir.
+- **Cache'ten gelen entity'lere varsayılan olarak salt okunur davranın.** No-tracking sorgular
+  cache'teki aynı nesneleri döndürür; birini kaydetmeden değiştirmek, diğer sorguların gördüğünü de
+  değiştirir. Çağıranların dönen entity'leri değiştirmesi gerekiyorsa `CloneReturnedEntities = true`
+  ayarlayın; her sorgu sahip olunan nesne ve koleksiyonlarla birlikte kendi kopyalarını alır.
 - **String karşılaştırma ve sıralama veritabanına değil .NET'e göre yapılır.** `c.Code == "tr"` bellekte
   büyük/küçük harfe duyarlıdır, SQL Server collation'ı ise duyarsız olabilir. `OrderBy(c => c.Name)`
   kolonun collation'ına göre değil, uygulamanın culture ayarına göre sıralar.
@@ -317,7 +322,7 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - [x] EF Core dışı değişiklikler için periyodik yenileme
 - [x] Tenant veritabanı başına cache
 - [x] Global query filter desteği
-- [ ] Dönen entity'leri isteğe bağlı kopyalama
+- [x] Dönen entity'leri isteğe bağlı kopyalama
 - [ ] Metrikler ve OpenTelemetry
 - [ ] Daha hızlı bellek içi sorgular için derlenmiş expression cache'i
 

@@ -29,6 +29,7 @@ builder.Services.AddLookupReplica<AppDbContext>();
 - `SaveChanges`, `ExecuteUpdate` and `ExecuteDelete` reload the table, after the transaction commits.
 - One cache per database: each tenant database has its own cache entries.
 - Global query filters are applied to cached rows with the current context's values.
+- `CloneReturnedEntities` returns copies of cached entities so callers can change them safely.
 - Turn on Debug logging for `LookupReplica` to see where each query was answered.
 
 ## Learn more
