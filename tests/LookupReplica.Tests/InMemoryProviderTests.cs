@@ -23,7 +23,10 @@ public sealed class InMemoryProviderTests
         }
 
         var services = new ServiceCollection();
-        services.AddDbContext<TestDbContext>(o => o.UseInMemoryDatabase(databaseName, root).UseLookupReplica());
+        services.AddDbContext<TestDbContext>(o => o
+            .UseInMemoryDatabase(databaseName, root)
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .UseLookupReplica());
         services.AddLookupReplica<TestDbContext>();
         await using var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<LookupTableLoader>().LoadAllAsync<TestDbContext>(Ct);

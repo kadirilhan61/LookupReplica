@@ -27,6 +27,9 @@ builder.Logging.AddFilter("LookupReplica", LogLevel.Debug);
 
 builder.Services.AddDbContext<SampleDbContext>(options => options
     .UseInMemoryDatabase(databaseName, databaseRoot)
+    // Recommended with LookupReplica: entities from the cache cannot be tracked, so a tracking
+    // query that returns entities goes to the database. Use AsTracking() to load a row you will update.
+    .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
     .UseLookupReplica());
 
 builder.Services.AddLookupReplica<SampleDbContext>(options =>

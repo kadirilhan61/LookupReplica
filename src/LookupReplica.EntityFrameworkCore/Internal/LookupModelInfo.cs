@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -28,9 +30,13 @@ internal sealed class LookupModelInfo
     private static readonly ConditionalWeakTable<IModel, LookupModelInfo> Cache = new();
 
     private readonly Dictionary<IEntityType, LookupTableInfo> _tables = [];
+    private readonly Type[] _entityClrTypes;
+    private readonly ConcurrentDictionary<Type, bool> _returnsEntities = new();
 
     private LookupModelInfo(IModel model)
     {
+        _entityClrTypes = model.GetEntityTypes().Select(e => e.ClrType).Distinct().ToArray();
+
         foreach (var entityType in model.GetEntityTypes())
         {
             if (entityType.BaseType is not null || !entityType.IsLookupTable())
@@ -60,6 +66,47 @@ internal sealed class LookupModelInfo
         }
 
         return _tables.GetValueOrDefault(current.GetRootType());
+    }
+
+    /// <summary>
+    /// Whether a query result of this type can hold entity instances, which a tracking query would
+    /// track. Projections to scalars or to classes without entities never do.
+    /// </summary>
+    public bool ReturnsEntities(Type resultType)
+        => _returnsEntities.GetOrAdd(resultType, type => ContainsEntity(type, []));
+
+    private bool ContainsEntity(Type type, HashSet<Type> visited)
+    {
+        if (type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal) || !visited.Add(type))
+        {
+            return false;
+        }
+
+        // object, interfaces and base classes may hold an entity at run time: treat them as entities.
+        if (_entityClrTypes.Any(clrType => type.IsAssignableFrom(clrType) || clrType.IsAssignableFrom(type)))
+        {
+            return true;
+        }
+
+        if (type.HasElementType)
+        {
+            return ContainsEntity(type.GetElementType()!, visited);
+        }
+
+        if (type.IsGenericType && type.GetGenericArguments().Any(argument => ContainsEntity(argument, visited)))
+        {
+            return true;
+        }
+
+        if (type.Namespace?.StartsWith("System", StringComparison.Ordinal) == true)
+        {
+            return false;
+        }
+
+        // Anonymous types and DTOs: an entity in any member is tracked too.
+        const BindingFlags members = BindingFlags.Public | BindingFlags.Instance;
+        return type.GetProperties(members).Any(property => ContainsEntity(property.PropertyType, visited))
+            || type.GetFields(members).Any(field => ContainsEntity(field.FieldType, visited));
     }
 
     private static string? GetNotCacheableReason(IEntityType entityType)

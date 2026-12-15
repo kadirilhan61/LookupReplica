@@ -1,4 +1,4 @@
-# LookupReplica web örneği: manuel test planı
+# LookupReplica web demosu: manuel test planı
 
 Bu plan **InMemory** cache modunu test eder. Veritabanı olarak EF Core InMemory provider kullanılır,
 dolayısıyla kurulum gerekmez. Distributed/Hybrid (Redis) modları `LookupReplica.StackExchangeRedis`
@@ -7,24 +7,29 @@ testlerde yer alır.
 
 ## Ekranı tanıyın
 
-| Panel | Ne gösterir |
+| Bölüm | Ne gösterir |
 |---|---|
-| **Countries** | `GET /api/countries`: uygulamanın gördüğü ülkeler (cache'ten) |
-| **Queries** | Her buton bir endpoint çağırır. Sonuç JSON olarak "Result" altında görünür |
-| **Cache content** | `GET /api/cache`: LookupReplica'nın bellekte tuttuğu tablolar, satır sayısı, yüklenme saati, cache key'i ve satırların kendisi |
-| **Database content** | `GET /api/database/countries`: `BypassLookupCache()` ile okunan gerçek veritabanı satırları |
-| **Requests** | Sayfanın attığı her istek ve o istek sırasında LookupReplica'nın yazdığı satırlar, en yenisi üstte |
-| **Log** | Uygulama başladığından beri yazılan tüm LookupReplica satırları, startup yüklemesi dahil |
+| **Is the cache in sync with the database?** | Her lookup tablosu için bir kart: veritabanındaki ve cache'teki satır sayısı, son yükleme saati ve tablonun senkron olup olmadığı. Sağdaki **Reload cache from database** butonu tüm tabloları yeniden yükler. |
+| **Countries** | Her ülke için **Name in database** ve **Name in cache** yan yana, ayrıca bir **Sync** etiketi. Satır içinde Rename, Rename outside EF ve Delete butonları var. |
+| **What just happened** | Son işlemin adım adım açıklaması: veritabanına ne gitti, cache ne yaptı. |
+| **Run a query** | Her buton uygulamada bir EF Core sorgusu çalıştırır. Yanındaki etiket sorgunun nereden yanıtlanması gerektiğini söyler. |
+| **Other lookup tables** | Region, Currency ve Status tabloları, satır bazında senkron durumuyla. |
+| **Activity** | Yaptığınız işlemler, en yenisi üstte, her birinde LookupReplica'nın yaptıkları. |
+| **LookupReplica log since start** | Açılır bölüm: uygulama başladığından beri yazılan tüm LookupReplica satırları. |
 
-Renkler:
+Etiketler:
 
-- 🟢 **Answered from cache**: sorgu veritabanına gitmedi.
-- 🟠 **Sent to database: neden**: EF Core sorguyu normal şekilde veritabanında çalıştırdı.
-- 🟣 **Loaded N rows…**: tablo cache'e yüklendi veya yeniden yüklendi.
+| Etiket | Anlamı |
+|---|---|
+| 🟩 **In sync** | Veritabanı ve cache aynı değeri tutuyor |
+| 🟨 **Cache is stale** | Satır ikisinde de var ama değerler farklı: cache eski |
+| 🟥 **Not in cache** / **Deleted in DB, still in cache** | Satır yalnızca bir tarafta var |
+| 🟩 **Cache** | Sorgu cache'ten yanıtlandı, veritabanına gidilmedi |
+| 🟨 **Database** | Sorgu veritabanına gitti; yanında nedeni yazar |
+| 🟪 **Cache reload** | Tablo veritabanından yeniden okunup cache'e yazıldı |
 
-> Bir işlemden sonra sayfa kendini yeniler, yani Countries, Cache ve Database panellerini tekrar
-> çağırır. Bu yüzden Requests panelinde işlemin kendi isteğinin üstünde birkaç `GET` daha görürsünüz.
-> Beklenen satırlara işlemin kendi isteğinde bakın (`POST`, `PUT`, `DELETE`…).
+Bu sayfada tarayıcının açılır pencereleri (onay, metin girişi) kullanılmaz. Silme ve isim değiştirme
+satırın içinde yapılır.
 
 ## Hazırlık
 
@@ -34,15 +39,16 @@ Renkler:
 dotnet run --project samples/LookupReplica.WebSample
 ```
 
-Terminalde beklenenler:
+Terminalde `Now listening on: http://localhost:5080` satırını görmelisiniz. Port doluysa:
 
-- `Now listening on: http://localhost:5080`
-- Status tablosu için bir `warn` satırı: query filter'lı tablo cache'lenmez. Bu beklenen bir durum.
+```bash
+dotnet run --project samples/LookupReplica.WebSample -- --urls http://localhost:5081
+```
 
 **H-2.** Tarayıcıda http://localhost:5080 adresini açın.
 
-Veritabanı process içinde yaşar. Uygulamayı yeniden başlatınca her şey başlangıç verisine döner.
-Testleri sırayla yapın, çünkü sonraki adımlar öncekilerin bıraktığı duruma göre yazıldı.
+Veritabanı process içinde yaşar: uygulamayı yeniden başlatınca her şey başlangıç verisine döner.
+Testleri sırayla yapın; her adım bir öncekinin bıraktığı durumdan devam eder.
 
 Başlangıç verisi:
 
@@ -51,223 +57,164 @@ Başlangıç verisi:
 | Country | TR Türkiye, FR France, JP Japan, DE Germany | lookup |
 | Region | Europe, Asia, Americas | lookup |
 | Currency | TRY, EUR, JPY | lookup (fluent API ile işaretli) |
-| Status | Active, Archived | lookup olarak işaretli ama query filter'ı var, bu yüzden cache'lenmez |
+| Status | Active, Archived | lookup olarak işaretli ama query filter'ı var, cache'lenmez |
 | Order | 2 sipariş | normal tablo |
 
 ---
 
-## TC-01: Startup'ta lookup tabloları cache'e yüklenir
+## TC-01: Startup'ta tablolar yüklenir ve senkron başlar
 
-1. **Log** panelinde **Refresh log**'a basın.
-
-Beklenen:
-
-- 🟣 `Loaded 4 rows of lookup table Country.`
-- 🟣 `Loaded 3 rows of lookup table Currency.`
-- 🟣 `Loaded 3 rows of lookup table Region.`
-- 🟣 `Lookup table Status is not cached: entity types with a global query filter are not supported yet.`
-
-## TC-02: InMemory cache'in içeriğini kontrol etme
-
-1. **Cache content** panelinde **Refresh cache view**'a basın.
+Sayfayı açın ve üstteki kartlara bakın.
 
 Beklenen:
 
-| Tablo | Durum | Cache key |
-|---|---|---|
-| Country | 4 rows | `lookupreplica:LookupReplica.WebSample.ShopDbContext:LookupReplica.WebSample.Country` |
-| Currency | 3 rows | `…:LookupReplica.WebSample.Currency` |
-| Region | 3 rows | `…:LookupReplica.WebSample.Region` |
-| Status | **not cached** | |
+- Country, Region ve Currency kartlarında 🟩 **In sync** etiketi. Veritabanı ve cache'teki satır sayıları aynı (4/4, 3/3, 3/3).
+- Status kartında **Not cached** etiketi ve "has a global query filter" açıklaması.
+- **LookupReplica log since start** bölümü açıldığında Country, Currency ve Region için 🟪 **Cache reload** satırları görünür.
 
-Her tablonun altında cache'teki satırlar JSON olarak görünür.
+## TC-02: Liste ve arama sorguları cache'ten yanıtlanır
 
-Aynı bilgiye terminalden de bakabilirsiniz:
+1. **List countries**'e basın.
+2. Kutuya `TR` yazıp **Find by code**'a basın.
+3. **Countries with their currency (join)**'e basın.
 
-```bash
-curl -s http://localhost:5080/api/cache
-```
+Beklenen: üç sorguda da "What just happened" kartında 🟩 **Cache** etiketi ve "no database call" yazısı. Sonuç JSON olarak kartın altında görünür.
 
-## TC-03: Liste sorgusu cache'ten yanıtlanır
+## TC-03: Bulunamayan kayıt da cache'ten yanıtlanır
 
-1. **Countries** panelinde **Refresh countries**'e basın.
+Kutuya `XX` yazıp **Find by code**'a basın.
 
-Beklenen:
+Beklenen: kırmızı kutuda "No country with code XX" (HTTP 404) yazar. Altında 🟩 **Cache** etiketi görünür: "bulunamadı" cevabı da veritabanına gitmeden verildi.
 
-- Tabloda France, Germany, Japan ve Türkiye var.
-- Requests panelinde `GET /api/countries 200` ve 🟢 `Answered from cache: Country`.
+## TC-04: Cache'in yanıtlayamadığı sorgular veritabanına gider
 
-## TC-04: Koda göre arama (Where + FirstOrDefault)
+1. Bölge olarak `Europe`'u seçip **Countries in a region (navigation)**'a basın.
+2. **Orders (not a lookup table)**'a basın.
+3. **Statuses (query filter)**'a basın.
 
-1. Queries panelinde kod kutusuna `TR` yazıp **Find by code**'a basın.
-   - Result: `"name": "Türkiye"`
-   - Requests: 🟢 `Answered from cache: Country`
-2. Kod kutusuna `XX` yazıp **Find by code**'a basın.
-   - "No country with code XX" uyarısı çıkar, istek `404` döner.
-   - Requests'te yine 🟢 `Answered from cache: Country` görünür: "bulunamadı" cevabı da veritabanına gitmeden verildi.
+Beklenen, her birinde 🟨 **Database** etiketi ve yanında nedeni:
 
-## TC-05: İki lookup tablosu arasında join
+| Sorgu | Neden |
+|---|---|
+| Countries in a region | `navigation Country.Region is not loaded in the cache` |
+| Orders | `Order is not a lookup table` |
+| Statuses | `Status is not cached: ...global query filter...` (sonuçta yalnızca `Active` gelir) |
 
-1. **Countries with currency (join)**'e basın.
+## TC-05: Ekleme, cache'i hemen günceller
 
-Beklenen:
-
-- Result: France → EUR, Germany → EUR, Japan → JPY, Türkiye → TRY.
-- Requests: 🟢 `Answered from cache: Country, Currency`
-
-## TC-06: Navigation property veritabanına gider
-
-1. Bölge olarak `Europe`'u seçip **Countries in region (navigation)**'a basın.
+**Add a country** formuna `IT`, `Italy`, `Europe`, `EUR` girip **Add**'e basın.
 
 Beklenen:
 
-- Result: France, Germany, Türkiye.
-- Requests: 🟠 `Sent to database: navigation Country.Region is not loaded in the cache`
+- Countries tablosuna IT satırı eklenir: iki isim sütununda da `Italy`, etiket 🟩 **In sync**.
+- Country kartında 5/5 satır ve 🟩 **In sync**.
+- "What just happened" kartında:
+  - 🟩 **Cache** iki kez: kodun var olup olmadığı ve yeni Id cache'ten hesaplandı.
+  - 🟪 **Cache reload**: "Country reloaded from the database: 5 rows".
 
-Neden: cache satırları ilişkili tabloları içermez. Sonuç yine doğru gelir, sadece veritabanından.
+## TC-06: Silip aynı kaydı tekrar ekleme
 
-## TC-07: Normal tablo veritabanına gider
-
-1. **Orders (regular table)**'a basın.
-
-Beklenen:
-
-- Result: 2 sipariş.
-- Requests: 🟠 `Sent to database: Order is not a lookup table`
-
-## TC-08: Query filter'lı tablo veritabanına gider
-
-1. **Statuses (query filter)**'a basın.
+1. IT satırında **Delete**'e basın. Satırda kırmızı **Delete IT** ve **Keep** butonları belirir.
+2. **Delete IT**'ye basın.
+3. Formdan aynı değerlerle (`IT`, `Italy`) tekrar **Add**'e basın.
 
 Beklenen:
 
-- Result: yalnızca `Active`. Filtre uygulandı, `Archived` gelmedi.
-- Requests: 🟠 `Sent to database: Status is not cached: entity types with a global query filter are not supported yet`
+- Silme sonrası satır kaybolur ve kart 🟨 **Database** ("AsTracking needs the database") ile 🟪 **Cache reload** (4 rows) gösterir.
+- Tekrar ekleme başarılı olur, satır 🟩 **In sync** olarak geri gelir. "already exists" uyarısı çıkmaz.
 
-## TC-09: Ekleme → SaveChanges tabloyu yeniden yükler
+## TC-07: Aynı kodla iki kez ekleme reddedilir
 
-1. **Add a country** formunda şu değerleri girip **Add**'e basın:
-   - Kod: `IT`
-   - Ad: `Italy`
-   - Bölge: `Europe` (varsayılan `Americas`, değiştirin)
-   - Para birimi: `EUR`
+IT varken formdan yine `IT` ekleyin.
 
-Beklenen, `POST /api/countries 200` isteğinde:
+Beklenen: kırmızı kutuda "Country IT already exists" (HTTP 409) yazar.
 
-- 🟢 `Answered from cache: Country` iki kez: "var mı?" kontrolü ve yeni Id hesabı.
-- 🟣 `Loaded 5 rows of lookup table Country.`
+## TC-08: EF Core ile isim değiştirme
 
-Ekranda:
-
-- Countries tablosunda Italy görünür.
-- Cache content panelinde Country **5 rows** olur ve yüklenme saati güncellenir.
-- Database content panelinde de Italy vardır.
-
-## TC-10: Aynı kodla tekrar ekleme reddedilir
-
-1. TC-09'daki değerlerle tekrar **Add**'e basın.
+1. TR satırında **Rename**'e basın.
+2. Açılan kutuya `Türkiye Cumhuriyeti` yazıp **Save**'e (ya da Enter'a) basın.
 
 Beklenen:
 
-- "Country IT already exists" uyarısı çıkar, istek `409` döner.
-- Requests: 🟢 `Answered from cache: Country`
+- 🟨 **Database** ("AsTracking needs the database"): güncellenecek kayıt takip edilmesi gerektiği için veritabanından okundu.
+- 🟪 **Cache reload**: tablo kayıttan hemen sonra yeniden yüklendi.
+- TR satırında iki isim sütunu da `Türkiye Cumhuriyeti`, etiket 🟩 **In sync**.
 
-## TC-11: Güncelleme → cache yeni değeri gösterir
+## TC-09: EF Core dışından değişiklik, cache'i eskitir
 
-1. Türkiye satırında **Rename**'e basın.
-2. `Türkiye Cumhuriyeti` yazıp onaylayın.
+Bu adım bilinçli olarak bir sınırı gösterir: başka bir servis ya da SQL script veriyi değiştirirse
+LookupReplica'nın bundan haberi olmaz.
 
-Beklenen, `PUT /api/countries/TR 200` isteğinde:
-
-- 🟠 `Sent to database: AsTracking needs the database`. Güncellenecek kayıt takip edilen (tracked) bir entity olmalı, bu yüzden okuma veritabanından yapılır.
-- 🟣 `Loaded 5 rows of lookup table Country.`
-
-Ekranda Countries tablosu ve Cache content yeni adı gösterir.
-
-## TC-12: EF Core dışından yapılan değişiklik cache'i eskitir
-
-Bu adım bilinçli olarak bir sınırı gösteriyor: başka bir servis ya da SQL script veriyi
-değiştirirse LookupReplica'nın bundan haberi olmaz.
-
-1. Japan satırında **Rename outside EF**'e basın.
-2. `Nippon` yazıp onaylayın.
+1. JP satırında **Rename outside EF**'e basın.
+2. `Nippon` yazıp **Save outside EF**'e basın.
 
 Beklenen:
 
-- `POST /api/outside/countries/JP/rename 200`. LookupReplica satırı **yoktur**.
-- **Countries** tablosu ve **Cache content** hâlâ `Japan` gösterir.
-- **Database content** `Nippon` gösterir.
-- Find by code `JP` → `"name": "Japan"`, 🟢 cache'ten.
+- "What just happened" kartında 🟥 **Cache not told** açıklaması.
+- JP satırı sarı vurgulanır: **Name in database** `Nippon`, **Name in cache** `Japan` (turuncu). Etiket 🟨 **Cache is stale**.
+- Country kartında 🟨 **1 row out of sync**.
+- `JP` ile **Find by code** → `"name": "Japan"`, 🟩 **Cache**: uygulama eski değeri görüyor.
 
-## TC-13: Elle yeniden yükleme cache'i günceller
+## TC-10: Elle yeniden yükleme, senkronu geri getirir
 
-1. **Cache content** panelinde **Reload all tables**'a basın.
+Üstteki **Reload cache from database** butonuna basın.
 
-Beklenen, `POST /api/cache/reload 200` isteğinde:
+Beklenen:
 
-- 🟣 Country 5, Currency 3, Region 3 satır yüklendi.
-- Status için "not cached" satırı.
-
-Ekranda Countries ve Cache content artık `Nippon` gösterir, Country'nin yüklenme saati değişir.
+- Country, Currency ve Region için 🟪 **Cache reload** satırları; Status için "not cached" notu.
+- JP satırında iki isim de `Nippon`, etiket 🟩 **In sync**; Country kartı yine 🟩 **In sync**.
 
 Kodda karşılığı: `LookupTableLoader.ReloadAsync(...)` veya `LoadAllAsync<TContext>()`.
 
-## TC-14: Silme → cache'ten de düşer
-
-1. Italy satırında **Delete**'e basıp onaylayın.
-
-Beklenen, `DELETE /api/countries/IT 200` isteğinde:
-
-- 🟠 `Sent to database: AsTracking needs the database`
-- 🟣 `Loaded 4 rows of lookup table Country.`
-
-Ekranda Cache content ve Database content'in ikisi de 4 satır gösterir.
-
-## TC-15: Yeniden başlatma
+## TC-11: Yeniden başlatma
 
 1. Terminalde `Ctrl+C` ile uygulamayı durdurun.
-2. H-1'deki komutla tekrar başlatın.
-3. Sayfayı yenileyin.
+2. H-1'deki komutla tekrar başlatın ve sayfayı yenileyin.
 
-Beklenen:
-
-- Veri başlangıç haline döner: Japan ve Türkiye geri gelir. InMemory veritabanı process ile birlikte silinir.
-- Log panelinde TC-01'deki yükleme satırları tekrar görünür.
+Beklenen: veri başlangıç haline döner (Japan, Türkiye) ve bütün tablolar 🟩 **In sync** başlar.
 
 ---
 
 ## Tarayıcı yerine curl ile
 
-```bash
-curl -s http://localhost:5080/api/countries
-```
+Her yanıt `{ "data": ..., "queries": [...] }` biçimindedir. `queries`, o istek sırasında yazılan
+LookupReplica satırlarıdır.
+
+Bütün tabloların veritabanı/cache karşılaştırması:
 
 ```bash
-curl -s http://localhost:5080/api/countries/TR
+curl -s http://localhost:5080/api/status
 ```
+
+Ülke ekleme:
 
 ```bash
 curl -s -X POST http://localhost:5080/api/countries -H 'Content-Type: application/json' -d '{"code":"IT","name":"Italy","regionId":1,"currencyId":2}'
 ```
 
+EF Core ile isim değiştirme:
+
 ```bash
 curl -s -X PUT http://localhost:5080/api/countries/TR -H 'Content-Type: application/json' -d '{"name":"Türkiye Cumhuriyeti"}'
 ```
+
+EF Core dışından isim değiştirme:
 
 ```bash
 curl -s -X POST http://localhost:5080/api/outside/countries/JP/rename -H 'Content-Type: application/json' -d '{"name":"Nippon"}'
 ```
 
+Silme:
+
+```bash
+curl -s -X DELETE http://localhost:5080/api/countries/IT
+```
+
+Cache'i yeniden yükleme:
+
 ```bash
 curl -s -X POST http://localhost:5080/api/cache/reload
 ```
-
-```bash
-curl -s http://localhost:5080/api/cache
-```
-
-Her yanıt `{ "data": ..., "queries": [...] }` biçimindedir. `queries`, o istek sırasında yazılan
-LookupReplica satırlarıdır.
 
 ## Redis (Distributed / Hybrid): bu web örneğinde yok
 

@@ -25,7 +25,7 @@ internal sealed class LookupTransactionInterceptor : DbTransactionInterceptor
         TransactionEndEventData eventData,
         CancellationToken cancellationToken = default)
         => eventData.Context is { } context
-            ? LookupChangeSynchronizer.TransactionCommittedAsync(context, cancellationToken)
+            ? LookupChangeSynchronizer.TransactionCommittedAsync(context)
             : Task.CompletedTask;
 
     public override void TransactionRolledBack(DbTransaction transaction, TransactionEndEventData eventData)

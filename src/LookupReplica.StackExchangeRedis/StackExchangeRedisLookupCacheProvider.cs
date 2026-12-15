@@ -253,6 +253,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         {
             EntityType = typeName,
             LoadedAt = snapshot.LoadedAt,
+            Source = snapshot.Source,
             Items = JsonSerializer.SerializeToElement(snapshot.Items, snapshot.EntityType.MakeArrayType(), SerializerOptions),
         };
 
@@ -290,7 +291,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
                 return null;
             }
 
-            return new LookupSnapshot(entityType, items, payload.LoadedAt);
+            return new LookupSnapshot(entityType, items, payload.LoadedAt, payload.Source);
         }
         catch (Exception exception) when (exception is JsonException or NotSupportedException or ArgumentException)
         {
@@ -348,6 +349,8 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         public string EntityType { get; set; } = "";
 
         public DateTimeOffset LoadedAt { get; set; }
+
+        public string? Source { get; set; }
 
         public JsonElement Items { get; set; }
     }

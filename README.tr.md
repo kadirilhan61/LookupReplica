@@ -2,13 +2,18 @@
 
 # LookupReplica
 
-**EF Core lookup tablolarınızı belleğe veya Redis'e kopyalayın, LINQ sorgularını veritabanına hiç gitmeden yanıtlayın.**
+**EF Core lookup tabloları için ücretsiz ve açık kaynak cache.**<br>
+Ülkeler, para birimleri, durumlar gibi referans verilerini belleğe veya Redis'e kopyalar ve
+mevcut LINQ sorgularınızı veritabanına gitmeden yanıtlar.
 
 [![CI](https://github.com/kadirilhan61/LookupReplica/actions/workflows/ci.yml/badge.svg)](https://github.com/kadirilhan61/LookupReplica/actions/workflows/ci.yml)
 [![NuGet](https://img.shields.io/nuget/vpre/LookupReplica.EntityFrameworkCore.svg?label=nuget)](https://www.nuget.org/packages/LookupReplica.EntityFrameworkCore)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![NuGet indirme](https://img.shields.io/nuget/dt/LookupReplica.EntityFrameworkCore.svg?label=indirme)](https://www.nuget.org/packages/LookupReplica.EntityFrameworkCore)
+[![Lisans: MIT](https://img.shields.io/badge/lisans-MIT-blue.svg)](LICENSE)
 ![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010-512BD4)
 ![EF Core](https://img.shields.io/badge/EF%20Core-8%20%7C%209%20%7C%2010-512BD4)
+[![PR'lara açık](https://img.shields.io/badge/PR-a%C3%A7%C4%B1k-brightgreen.svg)](CONTRIBUTING.md)
+[![GitHub stars](https://img.shields.io/github/stars/kadirilhan61/LookupReplica?style=social)](https://github.com/kadirilhan61/LookupReplica/stargazers)
 
 [English](README.md) · **Türkçe**
 
@@ -17,30 +22,50 @@
 ---
 
 Her uygulamada vardır: ülkeler, para birimleri, durumlar, kategoriler, birimler. Neredeyse her
-istekte okunan, yılda birkaç kez değişen küçük tablolar. LookupReplica bu tabloların bir kopyasını
-uygulamanın yanında tutar ve mevcut EF Core sorgularınızı bu kopyadan yanıtlar.
+istekte okunan ama yılda birkaç kez değişen küçük tablolar. LookupReplica bu tabloların bir
+kopyasını uygulamanızın yanında tutar ve mevcut EF Core sorgularınızı bu kopyadan yanıtlar.
 
 ```csharp
-// Uygulama kodu değişmez. LookupReplica ile bu sorgu bellekte çalışır, hiç SQL gönderilmez.
+// Mevcut EF Core sorgunuz. LookupReplica ile bellekte çalışır: SQL yok, veritabanına gidiş yok.
 var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 ```
+
+> [!TIP]
+> **LookupReplica MIT lisanslı, açık kaynak ve ticari kullanım dahil her kullanım için ücretsizdir.**
+> Veritabanınızın yükünü azaltıyorsa lütfen **[⭐ repoya yıldız verin](https://github.com/kadirilhan61/LookupReplica/stargazers)**.
+> Yıldızlar, projeyi diğer .NET geliştiricilerinin bulmasını ve projenin yaşamasını sağlar.
 
 > **Durum: erken önizleme.** InMemory, Distributed ve Hybrid (Redis) modları tamamlandı ve EF Core
 > 8, 9 ve 10 üzerinde test edildi. Sıradaki adımlar için [yol haritasına](#yol-haritası) bakın.
 > Geri bildirim ve katkılarınızı bekliyoruz.
 
+## Neden LookupReplica?
+
+- **Kodunuz aynı kalır.** Repository sarmalayıcıları ya da her sorgunun etrafında `GetOrCreate`
+  çağrıları yok: tabloyu işaretleyin ve LINQ yazmaya devam edin.
+- **Önce doğruluk, sonra hız.** Bir sorgu yalnızca cache veritabanıyla birebir aynı cevabı
+  verebiliyorsa cache'ten yanıtlanır. Diğer her şey, LookupReplica hiç yokmuş gibi veritabanına gider.
+- **Kendi yazdığınız değişikliklerden sonra asla eski veri yok.** `SaveChanges`, `ExecuteUpdate` ve
+  `ExecuteDelete` tabloyu, transaction commit edildikten sonra yeniden yükler.
+- **Ne yaptığını görebilirsiniz.** Her sorgu için tek satırlık Debug logu, sorgunun cache'ten mi
+  yanıtlandığını yoksa neden veritabanına gittiğini söyler.
+
 ## Özellikler
 
-- **Tabloyu işaretleyin, gerisi hazır.** Entity'ye `[LookupTable]` ekleyin ya da `OnModelCreating` içinde `.IsLookupTable()` çağırın.
-- **Sorgularınız değişmez.** `Where`, `FirstOrDefault`, `ToList`, `Count`, `Any`, `Select`, `OrderBy`,
+- **Tabloyu işaretleyin, bitti.** Entity'ye `[LookupTable]` ekleyin ya da `OnModelCreating` içinde `.IsLookupTable()` çağırın.
+- **Sorgu değişikliği yok.** `Where`, `FirstOrDefault`, `ToList`, `Count`, `Any`, `Select`, `OrderBy`,
   lookup tabloları arasındaki join'ler ve bunların async karşılıkları cache'ten yanıtlanır.
-- **Güvenli geri dönüş.** Cache'in doğru yanıtlayamayacağı her sorgu her zamanki gibi veritabanına gider:
-  navigation property'ler, `Include`, tracking sorguları, `EF.Functions`, raw SQL, başka tablolarla join'ler.
-- **EF Core ile senkron.** Bir lookup tablosundaki `SaveChanges`, `ExecuteUpdate` ve `ExecuteDelete`
-  o tabloyu yeniden yükler. Transaction içindeyse yükleme commit'i bekler. Rollback olan veri cache'e girmez.
-- **Startup'ta yükleme.** Tablolar host ayağa kalkarken bir kez okunur.
-- **Güvenlik sınırları.** `MaxRowCount`'tan fazla satırı olan tablo cache'lenmez. Yüklenemeyen tablo
-  veritabanından okunmaya devam eder.
+- **Güvenli geri dönüş.** Cache'in doğru yanıtlayamayacağı her şey her zamanki gibi veritabanına gider:
+  navigation property'ler, `Include`, takip edilen (tracked) entity'ler, `EF.Functions`, raw SQL, diğer tablolarla join'ler.
+- **EF Core ile senkron kalır.** Bir lookup tablosuna yapılan `SaveChanges`, `ExecuteUpdate` ve
+  `ExecuteDelete` o tabloyu yeniden yükler. Transaction içindeyse yükleme commit'i bekler, rollback cache'e hiç ulaşmaz.
+- **Yük altında güvenli.** Eşzamanlı yeniden yüklemelerde eski okuma yeniyi ezemez. Commit'ten sonra
+  iptal edilen bir istek de cache'i yine yeniden yükler.
+- **Birden fazla veritabanını ayırt eder.** Bir veritabanından cache'lenen satırlar başka bir
+  veritabanına gelen sorguyu asla yanıtlamaz (örneğin tenant başına ayrı veritabanı).
+- **Startup'ta yüklenir.** Tablolar uygulama ayağa kalkarken bir kez okunur.
+- **Güvenlik önlemleri.** `MaxRowCount`'tan fazla satırı olan tablo cache'lenmez. Yüklenemeyen
+  tablonun sorguları veritabanına gider.
 - **Cache modları.** Process içinde `InMemory`, ya da `LookupReplica.StackExchangeRedis` ile
   Redis üzerinde `Distributed` ve `Hybrid`.
 
@@ -50,7 +75,7 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 dotnet add package LookupReplica.EntityFrameworkCore --prerelease
 ```
 
-`[LookupTable]` attribute'u bağımlılığı olmayan `LookupReplica.Core` paketinde. Böylece domain
+`[LookupTable]` attribute'u bağımlılığı olmayan `LookupReplica.Core` paketindedir. Böylece domain
 projeniz EF Core'a referans vermeden bu attribute'u kullanabilir.
 
 Redis modları için StackExchange.Redis provider'ını da kurun:
@@ -81,6 +106,7 @@ modelBuilder.Entity<Currency>().IsLookupTable();
 ```csharp
 builder.Services.AddDbContext<AppDbContext>(options => options
     .UseSqlServer(connectionString)
+    .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking) // önerilir, aşağıya bakın
     .UseLookupReplica());
 
 builder.Services.AddLookupReplica<AppDbContext>(options =>
@@ -90,31 +116,41 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 });
 ```
 
+Cache'ten gelen entity'leri EF Core takip edemez. Bu yüzden entity döndüren **tracking** sorgular
+veritabanına gider. `Count` ya da `Select(c => c.Name)` gibi sayı veya projeksiyon döndüren sorgular
+yine cache'ten yanıtlanır. Yukarıdaki gibi varsayılanı no-tracking yapın ya da lookup sorgularına
+`AsNoTracking()` ekleyin. Güncelleyeceğiniz satırı `AsTracking()` ile okuyun.
+
 **3. Her zamanki gibi sorgulayın**
 
 ```csharp
 var european = await db.Countries.Where(c => c.RegionId == 1).ToListAsync(); // cache
 var count    = await db.Countries.CountAsync();                               // cache
 var orders   = await db.Orders.Where(o => o.CountryId == 1).ToListAsync();   // veritabanı
+
+var row = await db.Countries.AsTracking().SingleAsync(c => c.Code == "TR");   // veritabanı, takip edilir
+row.Name = "Türkiye";
+await db.SaveChangesAsync();                                                  // Country yeniden yüklenir
 ```
 
-## Örneği deneyin
+## Örnekleri deneyin
 
-EF Core InMemory provider üzerinde çalışan bir konsol uygulaması her adımı gösterir: startup
-yüklemesi, cache'ten yanıtlanan sorgular, veritabanına giden sorgular ve nedenleri, `SaveChanges`
-sonrası yeniden yükleme.
-
-```bash
-dotnet run --project samples/LookupReplica.Sample
-```
-
-Tarayıcıdan denemek isterseniz `samples/LookupReplica.WebSample`, http://localhost:5080 adresinde bir
-test sayfası açar: cache içeriği, gerçek veritabanı satırları ve her sorgunun nereden yanıtlandığı yan
-yana görünür. Adım adım test senaryoları için
-[TEST-PLAN.tr.md](samples/LookupReplica.WebSample/TEST-PLAN.tr.md) dosyasına bakın.
+**Web demosu.** Her satır için veritabanındaki değeri, cache'teki değeri ve ikisinin uyuşup
+uyuşmadığını gösteren bir sayfa. Ülke ekleyin, adını değiştirin, silin, birini LookupReplica'nın
+haberi olmadan değiştirin ve her işlemin adım adım açıklamasını görün.
 
 ```bash
 dotnet run --project samples/LookupReplica.WebSample
+```
+
+Ardından http://localhost:5080 adresini açın. Adım adım test senaryoları
+[samples/LookupReplica.WebSample/TEST-PLAN.tr.md](samples/LookupReplica.WebSample/TEST-PLAN.tr.md) dosyasında.
+
+**Konsol örneği.** Aynı akış bir script olarak: startup yüklemesi, cache'ten yanıtlanan sorgular,
+veritabanına giden sorgular ve nedenleri, `SaveChanges` sonrası yeniden yükleme.
+
+```bash
+dotnet run --project samples/LookupReplica.Sample
 ```
 
 ```
@@ -125,6 +161,8 @@ dotnet run --project samples/LookupReplica.WebSample
 ▶ 8. Insert with SaveChanges: the table is reloaded
     ↳ Loaded 5 rows of lookup table Country.
 ```
+
+İki örnek de EF Core InMemory provider kullanır, veritabanı kurmanız gerekmez.
 
 ## Sorgunun nereden yanıtlandığını görmek
 
@@ -141,69 +179,71 @@ yazar: `Answered from cache: Country` veya `Sent to database: <neden>`.
 db.Countries.Where(c => c.Code == "TR").FirstOrDefault()
         │
         ▼
-LookupQueryCompiler  (EF Core'un IQueryCompiler servisini sarar)
+LookupQueryCompiler  (EF Core'un IQueryCompiler'ını sarar)
    ├─ Sorgudaki her tablo cache'lenmiş bir lookup tablosu mu?
    ├─ Sadece bellekte de aynı sonucu veren operatörler mi kullanılıyor?
    │
-   ├─ evet → tablo cache'teki satırlarla değiştirilir, sorguyu LINQ-to-Objects çalıştırır
-   └─ hayır → sorguyu EF Core'un kendi compiler'ı SQL'e çevirir, LookupReplica hiç yokmuş gibi
+   ├─ evet  → tablo cache'teki satırlarla değiştirilir, sorguyu LINQ-to-Objects çalıştırır
+   └─ hayır → EF Core'un kendi derleyicisi sorguyu SQL'e çevirir, LookupReplica hiç yokmuş gibi
 ```
 
 LookupReplica, EF Core'un query compiler'ını decorator pattern ile sarar. Böylece senkron ya da
-async her LINQ sorgusunu EF Core SQL'e çevirmeden önce görür. `Where` ve `ToList` extension
-method'dur ve override edilemez. Her sorgunun geçtiği tek nokta query compiler'dır.
+asenkron her LINQ sorgusunu EF Core çevirmeden önce görür. `Where` ve `ToList` extension metotlardır
+ve override edilemez; her sorgunun geçtiği tek nokta query compiler'dır.
 
-## Neler cache'ten yanıtlanır
+## Cache'ten ne yanıtlanır
 
-| Sorgu | Kaynak |
+| Sorgu | Yanıtlayan |
 |---|---|
 | `Where`, `Select`, `OrderBy`, `First(OrDefault)`, `Single(OrDefault)`, `Any`, `All`, `Count`, `Sum`, `Min`, `Max`, `Skip`, `Take`, `Distinct`, `GroupBy`... | cache |
 | Async karşılıkları (`ToListAsync`, `FirstOrDefaultAsync`, `CountAsync`, `AsAsyncEnumerable`...) | cache |
-| Lookup tabloları arasındaki join ve alt sorgular | cache |
+| Lookup tabloları arasındaki join'ler ve alt sorgular | cache |
 | `AsNoTracking`, `TagWith`, `IgnoreQueryFilters` | cache (sonucu değiştirmezler) |
+| Entity içermeyen sayı veya projeksiyon döndüren tracking sorgu | cache |
+| Entity döndüren tracking sorgu, `AsTracking()` | veritabanı |
 | Navigation property'ler (`c.Region.Name`), `Include` | veritabanı |
-| `AsTracking()` (entity'yi güncellemeniz gerektiğinde) | veritabanı |
 | Lookup olmayan bir tabloyu da okuyan her sorgu | veritabanı |
 | `EF.Functions`, `EF.Property`, `FromSql`, kullanıcı tanımlı DB fonksiyonları | veritabanı |
 | `.BypassLookupCache()` | veritabanı |
-| Henüz yüklenmemiş, `MaxRowCount`'u aşan veya yüklenemeyen tablo | veritabanı |
+| Henüz yüklenmemiş, `MaxRowCount`'u aşan ya da yüklenemeyen tablo | veritabanı |
+| Satırların cache'lendiği veritabanından farklı bir veritabanına bağlı context | veritabanı |
 
-## Cache'in senkron tutulması
+## Cache'in senkron kalması
 
 | Değişiklik | Ne olur |
 |---|---|
-| Lookup tablosuna dokunan `SaveChanges(Async)` | Kayıttan hemen sonra o tablo yeniden yüklenir |
-| Aynısı, `BeginTransaction` içinde | `Commit` sonrası yüklenir, `Rollback` olursa atılır |
-| Aynısı, `TransactionScope` içinde | Scope commit olduğunda yüklenir |
-| `ExecuteUpdate(Async)` / `ExecuteDelete(Async)` | O tablo yeniden yüklenir |
-| EF Core dışından yapılan değişiklik (SQL script, başka servis) | `LookupTableLoader.ReloadAsync(...)` çağırın (periyodik yenileme yol haritasında) |
+| Lookup tablosuna dokunan `SaveChanges(Async)` | Tablo, kayıttan hemen sonra yeniden yüklenir |
+| Aynısı, `BeginTransaction` içinde | `Commit`'ten sonra yüklenir; `Rollback`'te atılır |
+| Aynısı, `TransactionScope` içinde | Scope commit edildiğinde yüklenir |
+| `ExecuteUpdate(Async)` / `ExecuteDelete(Async)` | Tablo yeniden yüklenir |
+| EF Core dışından yapılan değişiklik (SQL script, başka servis, `Database.ExecuteSql`) | `LookupTableLoader.ReloadAsync(...)` çağırın (periyodik yenileme yol haritasında) |
+| `UseTransaction`'a verdiğiniz ve kendiniz commit ettiğiniz `DbTransaction` | EF Core bu commit'i görmez: ardından `ReloadAsync(...)` çağırın |
 
 ```csharp
-// Bu uygulamanın dışında yapılan bir değişiklikten sonra:
+// Bu uygulamanın dışından yapılan bir değişiklikten sonra:
 await loader.ReloadAsync(typeof(AppDbContext), new[] { typeof(Country) });
 ```
 
-## Ayarlar
+## Seçenekler
 
-| Ayar | Varsayılan | Açıklama |
+| Seçenek | Varsayılan | Açıklama |
 |---|---|---|
 | `Mode` | `InMemory` | `InMemory`, `Distributed` veya `Hybrid` |
-| `KeyPrefix` | `lookupreplica` | Her cache anahtarının ön eki |
-| `MaxRowCount` | `10000` | Bundan fazla satırı olan tablo cache'lenmez |
-| `LoadOnStartup` | `true` | Host ayağa kalkarken tüm lookup tablolarını yükle |
-| `ThrowOnLoadFailure` | `false` | Yüklenemeyen tabloda log yazmak yerine hata fırlat |
+| `KeyPrefix` | `lookupreplica` | Tüm cache key'lerinin ön eki |
+| `MaxRowCount` | `10000` | Daha fazla satırı olan tablolar cache'lenmez |
+| `LoadOnStartup` | `true` | Uygulama ayağa kalkarken tüm lookup tablolarını yükle |
+| `ThrowOnLoadFailure` | `false` | Yüklenemeyen tabloda loglamak yerine hata fırlat |
 
 ## Cache modları
 
-| Mod | Satırlar nerede durur | Durum |
+| Mod | Satırlar nerede | Durum |
 |---|---|---|
-| `InMemory` | Her uygulama instance'ının belleğinde | ✅ hazır |
-| `Distributed` | Sadece Redis'te, her sorguda okunur | ✅ hazır |
-| `Hybrid` | Redis'te ortak kopya, her instance'ta da bellek içi kopya. Kopyalar Redis pub/sub ile güncellenir | ✅ hazır |
+| `InMemory` | Her uygulama örneğinin kendi belleğinde | ✅ hazır |
+| `Distributed` | Sadece Redis'te, her sorguda Redis'ten okunur | ✅ hazır |
+| `Hybrid` | Ortak kopya Redis'te, her örnekte ayrıca bellek kopyası; Redis pub/sub ile yenilenir | ✅ hazır |
 
-Redis LINQ çalıştıramaz, bu yüzden sorgular her zaman bellekte çalışır. `Distributed` modunda
-satırlar her sorguda Redis'ten gelir. `Hybrid` modunda yerel kopyadan okunur, Redis de
-instance'ları birbiriyle senkron tutar.
+Redis LINQ çalıştıramaz, bu yüzden sorgular her zaman bellekte çalışır. `Distributed` modda satırlar
+her sorguda Redis'ten gelir. `Hybrid` modda yerel kopyadan gelir, Redis örnekleri senkron tutar.
 
 ## Redis (Distributed ve Hybrid)
 
@@ -229,16 +269,17 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 
 ## Bilinmesi gerekenler
 
-- **Cache'ten dönen entity'ler track edilmez.** Bir lookup satırını güncellemek için onu
-  `AsTracking()` ile okuyun, bu sorgu veritabanına gider. Lookup tablosundaki varsayılan (tracking)
-  sorgu ise cache'ten, track edilmeden yanıtlanır.
-- **Cache'teki entity'lere salt okunur gibi davranın.** Her sorgu aynı cache nesnelerini döndürür.
-  Birini kaydetmeden değiştirirseniz diğer sorgular da değişmiş halini görür.
-- **String karşılaştırması veritabanına göre değil C#'a göre yapılır.** `c.Code == "tr"` bellekte
-  büyük/küçük harfe duyarlıdır. SQL Server collation'ı ise genelde duyarsızdır.
-- **Global query filter'ı olan entity'ler henüz cache'lenmiyor.** Bunların sorguları veritabanına gider.
-- **Kalıtım hiyerarşisinde kök tipi işaretleyin.** Türetilmiş tiplere yapılan sorgular kök tipin
-  satırlarından yanıtlanır.
+- **Takip edilen entity'ler veritabanından gelir.** [Hızlı başlangıç](#hızlı-başlangıç) bölümüne bakın:
+  varsayılanı no-tracking yapın ya da lookup sorgularında `AsNoTracking()` kullanın.
+- **Cache'ten gelen entity'lere salt okunur davranın.** No-tracking sorgular cache'teki aynı nesneleri
+  döndürür; birini kaydetmeden değiştirmek, diğer sorguların gördüğünü de değiştirir.
+- **String karşılaştırma ve sıralama veritabanına değil .NET'e göre yapılır.** `c.Code == "tr"` bellekte
+  büyük/küçük harfe duyarlıdır, SQL Server collation'ı ise duyarsız olabilir. `OrderBy(c => c.Name)`
+  kolonun collation'ına göre değil, uygulamanın culture ayarına göre sıralar.
+- **Tenant başına ayrı veritabanı:** yalnızca tabloların yüklendiği veritabanı cache'lenir; diğer
+  tenant'ların sorguları veritabanına gider. Tenant başına cache yol haritasında.
+- **Global query filter'ı olan entity'ler henüz cache'lenmez.** Sorguları veritabanına gider.
+- **Kalıtım hiyerarşisinde kök tipi işaretleyin.** Türetilmiş tiplerin sorguları kökün satırlarından yanıtlanır.
 
 ## Uyumluluk
 
@@ -251,27 +292,58 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 ## Yol haritası
 
 - [x] Attribute veya fluent API ile lookup işaretleme
-- [x] Startup'ta yükleme, `MaxRowCount`, yükleme hatasında veritabanına dönüş
-- [x] EF Core query compiler üzerinden sorgu yakalama, senkron ve async
+- [x] Startup yüklemesi, `MaxRowCount`, yükleme hatasında veritabanına dönüş
+- [x] EF Core query compiler üzerinden sorgu yakalama, senkron ve asenkron
 - [x] `SaveChanges`, transaction, `ExecuteUpdate` ve `ExecuteDelete` ile senkronizasyon
-- [x] `LookupReplica.StackExchangeRedis`: `Distributed` ve `Hybrid` modları, pub/sub ile invalidation
-- [ ] Bir tabloyu veritabanından sadece tek bir instance'ın yüklemesi için distributed lock
-- [ ] EF Core dışından yapılan değişiklikler için periyodik yenileme
+- [x] `LookupReplica.StackExchangeRedis`: `Distributed` ve `Hybrid` modlar, pub/sub ile geçersiz kılma
+- [ ] Bir tabloyu veritabanından yalnızca bir örneğin yüklemesi için distributed lock
+- [ ] EF Core dışı değişiklikler için periyodik yenileme
+- [ ] Tenant veritabanı başına cache
 - [ ] Global query filter desteği
-- [ ] Dönen entity'leri isteğe bağlı olarak kopyalama
+- [ ] Dönen entity'leri isteğe bağlı kopyalama
 - [ ] Metrikler ve OpenTelemetry
-- [ ] Bellek içi sorgular için derlenmiş expression cache'i
+- [ ] Daha hızlı bellek içi sorgular için derlenmiş expression cache'i
 
-## Katkıda bulunma
+Bunlardan birini daha erken mi istiyorsunuz? Bir issue açın ya da mevcut olana 👍 ile oy verin.
 
-Issue ve pull request'lerinizi bekliyoruz. [CONTRIBUTING.md](CONTRIBUTING.md) dosyasına bakın.
+## Açık kaynak ve topluluk
+
+LookupReplica açık olarak geliştirilir ve her boyutta katkıya açıktır: bir hata bildirimi, bir
+dokümantasyon düzeltmesi, bir test ya da yol haritasından koca bir özellik.
+
+- 🐛 **Hata buldunuz ya da fikriniz mi var?** [Issue açın](https://github.com/kadirilhan61/LookupReplica/issues/new/choose).
+- 💬 **Sorular ve fikirler:** [GitHub Discussions](https://github.com/kadirilhan61/LookupReplica/discussions).
+- 🛠️ **Katkı vermek mi istiyorsunuz?** [CONTRIBUTING.md](CONTRIBUTING.md) ve
+  [`good first issue`](https://github.com/kadirilhan61/LookupReplica/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+  etiketli issue'larla başlayın.
+- 🔒 **Güvenlik açığı mı?** Lütfen [SECURITY.md](SECURITY.md) dosyasında anlatıldığı gibi gizli olarak bildirin.
+- 🤝 Katılan herkes [Davranış Kuralları](CODE_OF_CONDUCT.md)'na uyar.
 
 ```bash
+git clone https://github.com/kadirilhan61/LookupReplica.git
+cd LookupReplica
 dotnet test   # testleri .NET 8, 9 ve 10 üzerinde çalıştırır
 ```
 
-LookupReplica işinize yaradıysa GitHub'da verdiğiniz bir ⭐ başkalarının da projeyi bulmasına yardımcı olur.
+### Projeye destek olun
+
+- ⭐ **Repoya yıldız verin**: LookupReplica'nın başkaları tarafından bulunmasının en kolay yolu.
+- 📣 **Paylaşın**: ekibinize anlatın ya da nasıl kullandığınızı yazın.
+- 🧪 **Önizlemeyi deneyin** ve eksik olanı bize söyleyin.
+
+### Katkıda bulunanlar
+
+<a href="https://github.com/kadirilhan61/LookupReplica/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=kadirilhan61/LookupReplica" alt="Katkıda bulunanlar">
+</a>
+
+### Yıldız geçmişi
+
+<a href="https://star-history.com/#kadirilhan61/LookupReplica&Date">
+  <img src="https://api.star-history.com/svg?repos=kadirilhan61/LookupReplica&type=Date" alt="Yıldız geçmişi grafiği" width="600">
+</a>
 
 ## Lisans
 
-[MIT](LICENSE) © Kadir İlhan
+LookupReplica, [MIT Lisansı](LICENSE) ile lisanslanmış açık kaynak bir yazılımdır.
+© Kadir İlhan ve katkıda bulunanlar.

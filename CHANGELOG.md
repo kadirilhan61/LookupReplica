@@ -17,7 +17,11 @@ All notable changes to this project are documented here. The format follows
 - In-memory cache provider.
 - Debug log per query (`LookupReplica.Query` category): answered from the cache, or sent to the database and why.
 - Console sample on the EF Core InMemory provider (`samples/LookupReplica.Sample`).
-- Web test page sample with a manual test plan (`samples/LookupReplica.WebSample`).
+- Web demo with a row-by-row database/cache comparison and a manual test plan (`samples/LookupReplica.WebSample`).
+- Tracking queries that return entities go to the database, so updates to them are saved; scalar and projection results are still served from the cache.
+- Reloads are ordered: an older read can never overwrite a newer one in the cache.
+- Reloads after a commit cannot be canceled, so a request aborted after `SaveChanges` still refreshes the cache.
+- `LookupSnapshot.Source` records the database the rows came from; queries on another database (for example one per tenant) are not answered from them.
 - Support for .NET 8, 9, 10 and EF Core 8, 9, 10.
 - `LookupReplica.StackExchangeRedis` package: `Distributed` and `Hybrid` cache modes over StackExchange.Redis.
 - `UseStackExchangeRedis(...)` registration for a configuration string, `ConfigurationOptions` or an existing `IConnectionMultiplexer`.

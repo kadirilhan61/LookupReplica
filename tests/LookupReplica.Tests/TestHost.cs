@@ -35,9 +35,15 @@ public sealed class TestHost : IAsyncDisposable
 
     public LookupTableLoader Loader => _services.GetRequiredService<LookupTableLoader>();
 
+    /// <param name="configure">Configures LookupReplica.</param>
+    /// <param name="load">Loads the lookup tables before returning.</param>
+    /// <param name="tracking">The context's default tracking: NoTracking, as recommended for LookupReplica.</param>
+    /// <param name="connectionString">An existing shared SQLite connection string; when omitted a new seeded database is created.</param>
+    /// <param name="configureBuilder">Configures the builder returned by AddLookupReplica, for example to register Redis.</param>
     public static async Task<TestHost> CreateAsync(
         Action<LookupReplicaOptions>? configure = null,
         bool load = true,
+        QueryTrackingBehavior tracking = QueryTrackingBehavior.NoTracking,
         string? connectionString = null,
         Action<LookupReplicaBuilder>? configureBuilder = null)
     {
@@ -69,6 +75,7 @@ public sealed class TestHost : IAsyncDisposable
         services.AddSingleton<CommandRecorder>();
         services.AddDbContext<TestDbContext>((sp, options) => options
             .UseSqlite(connectionString)
+            .UseQueryTrackingBehavior(tracking)
             .UseLookupReplica()
             .AddInterceptors(sp.GetRequiredService<CommandRecorder>()));
         var lookupBuilder = services.AddLookupReplica<TestDbContext>(configure);

@@ -51,7 +51,7 @@ internal sealed class LookupSaveChangesInterceptor : SaveChangesInterceptor
     {
         if (eventData.Context is { } context)
         {
-            await LookupChangeSynchronizer.SaveCompletedAsync(context, cancellationToken).ConfigureAwait(false);
+            await LookupChangeSynchronizer.SaveCompletedAsync(context).ConfigureAwait(false);
         }
 
         return result;

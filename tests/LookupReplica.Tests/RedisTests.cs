@@ -80,7 +80,8 @@ public sealed class RedisTests(RedisFixture fixture) : IClassFixture<RedisFixtur
                 new Country { Id = 7, Code = "NL", Name = "Netherlands", RegionId = 1 },
                 new Country { Id = 8, Code = "SE", Name = "Sweden", RegionId = 1 },
             },
-            loadedAt);
+            loadedAt,
+            source: "database-hash");
 
         provider.Set(prefix + ":key", snapshot);
 
@@ -88,6 +89,7 @@ public sealed class RedisTests(RedisFixture fixture) : IClassFixture<RedisFixtur
         Assert.NotNull(read);
         Assert.Equal(typeof(Country), read.EntityType);
         Assert.Equal(loadedAt, read.LoadedAt);
+        Assert.Equal("database-hash", read.Source);
         var countries = Assert.IsType<Country[]>(read.Items);
         Assert.Equal(new[] { "NL", "SE" }, countries.Select(c => c.Code));
         Assert.Equal("Netherlands", countries[0].Name);

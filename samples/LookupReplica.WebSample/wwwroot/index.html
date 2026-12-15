@@ -3,280 +3,398 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LookupReplica · web sample</title>
+  <title>LookupReplica · live demo</title>
   <style>
     :root {
-      --ink: #1c2230; --muted: #667085; --line: #e3e6eb; --bg: #f5f6f8; --card: #fff;
-      --cache: #0b7a3b; --cache-bg: #e8f5ee; --db: #9a5b00; --db-bg: #fdf3e3; --load: #5b3fa0; --load-bg: #efeafa;
+      --ink: #1b2130; --muted: #667085; --line: #e4e7ec; --bg: #f4f5f7; --card: #fff;
+      --ok: #067647; --ok-bg: #e7f6ee; --warn: #a15c07; --warn-bg: #fdf1dd;
+      --bad: #b42318; --bad-bg: #fdecea; --info: #4a3aa8; --info-bg: #eeebfb; --gray-bg: #eef0f3;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
-    header { padding: 20px 28px 16px; background: var(--ink); color: #fff; }
-    header h1 { margin: 0; font-size: 20px; }
-    header p { margin: 4px 0 0; color: #b8c0cc; }
-    .legend { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px 28px 32px; }
+    body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+    header { padding: 18px 28px; background: var(--ink); color: #fff; }
+    header h1 { margin: 0; font-size: 19px; }
+    header p { margin: 4px 0 0; color: #b9c0cc; max-width: 900px; }
+    main { padding: 16px 28px 40px; display: grid; gap: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+    .stack { display: grid; gap: 16px; }
     section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; }
-    section.wide { grid-column: 1 / -1; }
-    h2 { margin: 0 0 4px; font-size: 15px; }
+    h2 { margin: 0 0 2px; font-size: 15px; }
     .hint { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; }
-    button { font: inherit; padding: 5px 10px; border: 1px solid #cdd2da; border-radius: 6px; background: #fff; cursor: pointer; }
-    button:hover { background: #f0f2f5; }
-    button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
-    button.small { padding: 2px 8px; font-size: 12px; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-    input, select { font: inherit; padding: 5px 8px; border: 1px solid #cdd2da; border-radius: 6px; }
-    input.code { width: 60px; text-transform: uppercase; }
-    .tag { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; }
-    .cache { color: var(--cache); background: var(--cache-bg); }
-    .db { color: var(--db); background: var(--db-bg); }
-    .load { color: var(--load); background: var(--load-bg); }
-    .entries { list-style: none; margin: 0; padding: 0; }
-    .entries li { padding: 6px 0; border-bottom: 1px solid var(--line); }
-    .entries code { font-size: 12px; }
-    .entries .lines { margin-top: 4px; display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
-    pre { margin: 0; padding: 10px; background: #f7f8fa; border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 260px; font-size: 12px; }
-    .status-ok { color: var(--cache); } .status-err { color: #b42318; }
     .muted { color: var(--muted); }
-    td.actions button { white-space: nowrap; margin: 2px 0; }
-    .key { overflow-wrap: anywhere; font-size: 12px; }
-    .scroll { max-height: 320px; overflow: auto; }
-    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+    tr.stale td { background: #fffaf0; }
+    tr.deletedInDatabase td, tr.notInCache td { background: #fff6f5; }
+    .differs { color: var(--warn); font-weight: 600; }
+    .absent { color: var(--muted); font-style: italic; }
+    button { font: inherit; padding: 5px 11px; border: 1px solid #cfd4dc; border-radius: 6px; background: #fff; cursor: pointer; white-space: nowrap; }
+    button:hover { background: #f2f4f7; }
+    button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+    button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
+    button.small { padding: 2px 8px; font-size: 12px; }
+    input, select { font: inherit; padding: 5px 8px; border: 1px solid #cfd4dc; border-radius: 6px; }
+    input.code { width: 64px; text-transform: uppercase; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .actions { display: flex; gap: 4px; flex-wrap: wrap; }
+    .pill { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .ok { color: var(--ok); background: var(--ok-bg); }
+    .warn { color: var(--warn); background: var(--warn-bg); }
+    .bad { color: var(--bad); background: var(--bad-bg); }
+    .info { color: var(--info); background: var(--info-bg); }
+    .gray { color: var(--muted); background: var(--gray-bg); }
+
+    /* Sync strip */
+    .strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .table-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; }
+    .table-card strong { font-size: 14px; }
+    .table-card .counts { color: var(--muted); font-size: 12px; margin: 4px 0 6px; }
+
+    /* What just happened */
+    .event-title { font-weight: 600; margin-bottom: 8px; }
+    .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    .steps li { display: flex; gap: 8px; align-items: baseline; }
+    .steps .pill { min-width: 86px; text-align: center; flex-shrink: 0; }
+    .error-box { color: var(--bad); background: var(--bad-bg); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+    pre { margin: 8px 0 0; padding: 10px; background: #f7f8fa; border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 220px; font-size: 12px; }
+
+    .queries { display: grid; gap: 8px; }
+    .queries .row span { font-size: 12px; }
+    .activity { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; }
+    .activity li { padding: 7px 0; border-bottom: 1px solid var(--line); }
+    .activity .when { color: var(--muted); font-size: 12px; margin-right: 6px; }
+    .activity .lines { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+    details summary { cursor: pointer; font-weight: 600; }
+    .small-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
 <header>
-  <h1>LookupReplica · web sample</h1>
-  <p>EF Core InMemory provider · lookup tables: Country, Region, Currency · regular tables: Order, Status (query filter)</p>
-  <div class="legend">
-    <span class="tag cache">Answered from cache</span>
-    <span class="tag db">Sent to database</span>
-    <span class="tag load">Loaded into the cache</span>
-  </div>
+  <h1>LookupReplica · live demo</h1>
+  <p>An EF Core InMemory database with LookupReplica's in-memory cache. Every screen below shows both sides:
+    what the <b>database</b> holds, what the <b>cache</b> holds, and whether they match.</p>
 </header>
 
 <main>
   <section>
-    <h2>Countries</h2>
-    <p class="hint">GET /api/countries · lookup table, answered from the cache</p>
-    <div class="row"><button id="refreshCountries">Refresh countries</button></div>
-    <table>
-      <thead><tr><th>Code</th><th>Name</th><th>Region</th><th>Currency</th><th></th></tr></thead>
-      <tbody id="countries"></tbody>
-    </table>
-
-    <h2 style="margin-top:18px">Add a country</h2>
-    <p class="hint">POST /api/countries · SaveChanges reloads the Country table</p>
-    <form id="addForm" class="row">
-      <input id="newCode" class="code" maxlength="2" placeholder="IT" required>
-      <input id="newName" placeholder="Italy" required>
-      <select id="newRegion"></select>
-      <select id="newCurrency"></select>
-      <button class="primary" type="submit">Add</button>
-    </form>
-  </section>
-
-  <section>
-    <h2>Queries</h2>
-    <p class="hint">Each button calls one endpoint. Watch which line it writes under "Requests".</p>
-    <div class="row">
-      <input id="findCode" class="code" maxlength="2" value="TR">
-      <button data-get="find">Find by code</button>
-      <span class="muted">cache</span>
+    <div class="row" style="justify-content: space-between; margin-bottom: 10px">
+      <div>
+        <h2>Is the cache in sync with the database?</h2>
+        <p class="hint" style="margin:0">Each lookup table, compared row by row. Updated after every action.</p>
+      </div>
+      <button id="reload">Reload cache from database</button>
     </div>
-    <div class="row"><button data-get="/api/countries-with-currency">Countries with currency (join)</button><span class="muted">cache</span></div>
-    <div class="row">
-      <select id="regionName"><option>Europe</option><option>Asia</option><option>Americas</option></select>
-      <button data-get="region">Countries in region (navigation)</button>
-      <span class="muted">database</span>
-    </div>
-    <div class="row"><button data-get="/api/orders">Orders (regular table)</button><span class="muted">database</span></div>
-    <div class="row"><button data-get="/api/statuses">Statuses (query filter)</button><span class="muted">database</span></div>
-    <h2 style="margin-top:14px">Result</h2>
-    <pre id="queryResult" class="muted">Click a button.</pre>
+    <div id="strip" class="strip"></div>
   </section>
 
   <section>
-    <h2>Cache content</h2>
-    <p class="hint">GET /api/cache · what LookupReplica holds in memory right now</p>
-    <div class="row">
-      <button id="refreshCache">Refresh cache view</button>
-      <button id="reloadCache">Reload all tables</button>
-    </div>
-    <div id="cache" class="scroll"></div>
-  </section>
+        <h2>Countries</h2>
+        <p class="hint">A lookup table. The two name columns show the same row in the database and in the cache.</p>
+        <table>
+          <thead>
+            <tr><th>Code</th><th>Name in database</th><th>Name in cache</th><th>Region</th><th>Currency</th><th>Sync</th><th></th></tr>
+          </thead>
+          <tbody id="countries"></tbody>
+        </table>
 
-  <section>
-    <h2>Database content (Country)</h2>
-    <p class="hint">GET /api/database/countries · BypassLookupCache(), the real rows</p>
-    <div class="row"><button id="refreshDatabase">Refresh database view</button></div>
-    <div id="database" class="scroll"></div>
-  </section>
+        <h2 style="margin-top: 18px">Add a country</h2>
+        <p class="hint">Saved with EF Core <code>SaveChanges</code>, so LookupReplica reloads the Country table right away.</p>
+        <form id="addForm" class="row">
+          <input id="newCode" class="code" maxlength="2" placeholder="IT" required aria-label="Code (2 letters)">
+          <input id="newName" placeholder="Italy" required aria-label="Name">
+          <select id="newRegion" aria-label="Region"></select>
+          <select id="newCurrency" aria-label="Currency"></select>
+          <button class="primary" type="submit">Add</button>
+        </form>
+      </section>
 
-  <section>
-    <h2>Requests</h2>
-    <p class="hint">Every request from this page and the LookupReplica lines it wrote, newest first</p>
-    <ul id="requests" class="entries scroll"></ul>
-  </section>
+  <div class="grid">
+      <section>
+        <h2>What just happened</h2>
+        <p class="hint">The last action, step by step: what reached the database and what the cache did.</p>
+        <div id="last"><span class="muted">Nothing yet. Add, rename or delete a country, or run a query.</span></div>
+      </section>
 
-  <section>
-    <h2>Log</h2>
-    <p class="hint">GET /api/log · every LookupReplica line since start, including the startup load</p>
-    <div class="row"><button id="refreshLog">Refresh log</button></div>
-    <ul id="log" class="entries scroll"></ul>
-  </section>
+      <section>
+        <h2>Run a query</h2>
+        <p class="hint">Each button runs one EF Core query in the app. The label says where LookupReplica should answer it.</p>
+        <div class="queries">
+          <div class="row"><button data-query="list">List countries</button><span class="pill ok">cache</span></div>
+          <div class="row">
+            <input id="findCode" class="code" maxlength="2" value="TR" aria-label="Country code">
+            <button data-query="find">Find by code</button><span class="pill ok">cache</span>
+          </div>
+          <div class="row"><button data-query="join">Countries with their currency (join)</button><span class="pill ok">cache</span></div>
+          <div class="row">
+            <select id="regionName" aria-label="Region"><option>Europe</option><option>Asia</option><option>Americas</option></select>
+            <button data-query="region">Countries in a region (navigation)</button><span class="pill warn">database</span>
+          </div>
+          <div class="row"><button data-query="orders">Orders (not a lookup table)</button><span class="pill warn">database</span></div>
+          <div class="row"><button data-query="statuses">Statuses (query filter)</button><span class="pill warn">database</span></div>
+        </div>
+      </section>
+  </div>
+
+  <div class="grid">
+      <section>
+        <h2>Other lookup tables</h2>
+        <p class="hint">Region and Currency are cached. Status is marked as a lookup table but has a query filter, so it is not cached.</p>
+        <div id="others" class="small-tables"></div>
+      </section>
+
+      <section>
+        <h2>Activity</h2>
+        <p class="hint">Your actions, newest first, with what LookupReplica did for each.</p>
+        <ul id="activity" class="activity"></ul>
+      </section>
+  </div>
+
+      <section>
+        <details>
+          <summary>LookupReplica log since start</summary>
+          <p class="hint">Every line LookupReplica wrote, including the startup load.</p>
+          <ul id="log" class="activity"></ul>
+        </details>
+      </section>
 </main>
 
 <script>
   const $ = id => document.getElementById(id);
-  const regions = new Map();
-  const currencies = new Map();
-  const requests = [];
+  const state = { status: [], regions: new Map(), currencies: new Map(), editing: null, deleting: null };
+  const activity = [];
+
+  const SYNC = {
+    synced: ['ok', 'In sync'],
+    stale: ['warn', 'Cache is stale'],
+    notInCache: ['bad', 'Not in cache'],
+    deletedInDatabase: ['bad', 'Deleted in DB, still in cache'],
+  };
 
   function el(tag, props = {}, ...children) {
     const node = Object.assign(document.createElement(tag), props);
-    for (const child of children) node.append(child);
+    for (const child of children) if (child !== null && child !== undefined) node.append(child);
     return node;
   }
+  const pill = (kind, text) => el('span', { className: `pill ${kind}`, textContent: text });
 
-  function kind(line) {
-    if (line.startsWith('Answered from cache')) return 'cache';
-    if (line.startsWith('Sent to database')) return 'db';
-    return 'load';
+  // Turns a LookupReplica log line into a plain-language step.
+  function describe(line) {
+    let m;
+    if ((m = line.match(/^Answered from cache: (.+)$/))) return ['ok', 'Cache', `Answered from the cache (${m[1]}), no database call`];
+    if ((m = line.match(/^Sent to database: (.+)$/))) return ['warn', 'Database', `Sent to the database: ${m[1]}`];
+    if ((m = line.match(/^Loaded (\d+) rows of lookup table (\w+)\.$/))) return ['info', 'Cache reload', `${m[2]} reloaded from the database: ${m[1]} rows`];
+    if (line.startsWith('Skipped an older load')) return ['info', 'Cache reload', line];
+    return ['gray', 'Note', line];
   }
 
-  function tag(line) { return el('span', { className: `tag ${kind(line)}`, textContent: line }); }
-
-  async function call(method, url, body) {
+  async function call(method, url, body, label) {
     const response = await fetch(url, {
       method,
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body ? JSON.stringify(body) : undefined,
     });
-    const json = await response.json().catch(() => null);
-    if (!url.endsWith('/api/log')) {
-      requests.unshift({ method, url, status: response.status, queries: json?.queries ?? [] });
-      renderRequests();
+    const json = await response.json().catch(() => ({}));
+    const result = { ok: response.ok, status: response.status, data: json.data, error: json.error, queries: json.queries ?? [] };
+    if (label) {
+      activity.unshift({ time: new Date(), label, method, url, ...result });
+      renderActivity();
     }
-    if (!response.ok) alert(json?.error ?? `${method} ${url} failed with ${response.status}`);
-    return { ok: response.ok, json };
+    return result;
   }
 
-  function renderRequests() {
-    $('requests').replaceChildren(...requests.slice(0, 30).map(r => {
-      const lines = r.queries.length
-        ? el('div', { className: 'lines' }, ...r.queries.map(tag))
-        : el('div', { className: 'muted', textContent: 'no LookupReplica line' });
-      return el('li', {},
-        el('code', { textContent: `${r.method} ${r.url} ` }),
-        el('span', { className: r.status < 400 ? 'status-ok' : 'status-err', textContent: r.status }),
-        lines);
+  // ---- What just happened -------------------------------------------------------------------
+
+  function showLast(label, result, { note, data } = {}) {
+    const steps = result.queries.map(line => {
+      const [kind, tag, text] = describe(line);
+      return el('li', {}, pill(kind, tag), el('span', { textContent: text }));
+    });
+    if (note) steps.push(el('li', {}, pill(note[0], note[1]), el('span', { textContent: note[2] })));
+    if (!steps.length && result.ok) steps.push(el('li', {}, pill('gray', 'Note'), el('span', { textContent: 'LookupReplica was not involved.' })));
+
+    $('last').replaceChildren(...[
+      el('div', { className: 'event-title', textContent: label }),
+      result.ok ? null : el('div', { className: 'error-box', textContent: result.error ?? `Failed with HTTP ${result.status}` }),
+      el('ul', { className: 'steps' }, ...steps),
+      data === undefined ? null : el('pre', { textContent: JSON.stringify(data, null, 2) }),
+    ].filter(Boolean));
+  }
+
+  function renderActivity() {
+    $('activity').replaceChildren(...activity.slice(0, 40).map(a => el('li', {},
+      el('span', { className: 'when', textContent: a.time.toLocaleTimeString() }),
+      el('strong', { textContent: a.label }), ' ',
+      a.ok ? null : pill('bad', `HTTP ${a.status}`),
+      el('div', { className: 'lines' }, ...(a.queries.length
+        ? a.queries.map(line => { const [kind, tag] = describe(line); return pill(kind, tag); })
+        : [pill('gray', 'no LookupReplica activity')])))));
+  }
+
+  // ---- Sync status --------------------------------------------------------------------------
+
+  async function refresh() {
+    const { data } = await call('GET', '/api/status');
+    state.status = data;
+    const byName = name => data.find(t => t.table === name);
+    state.regions = new Map(byName('Region').rows.filter(r => r.database).map(r => [r.id, r.database.name]));
+    state.currencies = new Map(byName('Currency').rows.filter(r => r.database).map(r => [r.id, r.database.code]));
+    renderStrip();
+    renderCountries(byName('Country'));
+    renderOthers(data.filter(t => t.table !== 'Country'));
+    fillSelects();
+    renderLog();
+  }
+
+  function tableSync(t) {
+    if (!t.cached) return ['gray', 'Not cached'];
+    return t.differences === 0 ? ['ok', 'In sync'] : ['warn', `${t.differences} row${t.differences > 1 ? 's' : ''} out of sync`];
+  }
+
+  function renderStrip() {
+    $('strip').replaceChildren(...state.status.map(t => {
+      const [kind, text] = tableSync(t);
+      return el('div', { className: 'table-card' },
+        el('div', { className: 'row', style: 'justify-content: space-between' }, el('strong', { textContent: t.table }), pill(kind, text)),
+        el('div', { className: 'counts', textContent: t.cached
+          ? `Database: ${t.databaseRows} rows · Cache: ${t.cacheRows} rows · loaded ${new Date(t.loadedAt).toLocaleTimeString()}`
+          : `Database: ${t.databaseRows} rows · ${t.notCachedReason}` }),
+        t.differences > 0 ? el('div', { className: 'muted', style: 'font-size:12px', textContent: 'Changed outside EF Core? Press "Reload cache from database".' }) : null);
     }));
   }
 
-  async function loadReferenceData() {
-    const [regionResult, currencyResult] = await Promise.all([call('GET', '/api/regions'), call('GET', '/api/currencies')]);
-    for (const r of regionResult.json.data) regions.set(r.id, r.name);
-    for (const c of currencyResult.json.data) currencies.set(c.id, c.code);
-    $('newRegion').replaceChildren(...regionResult.json.data.map(r => el('option', { value: r.id, textContent: r.name })));
-    $('newCurrency').replaceChildren(...currencyResult.json.data.map(c => el('option', { value: c.id, textContent: c.code })));
+  // ---- Countries ----------------------------------------------------------------------------
+
+  function renderCountries(table) {
+    $('countries').replaceChildren(...table.rows.map(row => {
+      const db = row.database, cache = row.cache, any = db ?? cache;
+      const [kind, text] = SYNC[row.state];
+      const cacheName = cache
+        ? el('span', { className: db && db.name !== cache.name ? 'differs' : '', textContent: cache.name })
+        : el('span', { className: 'absent', textContent: 'not in cache' });
+      const dbName = db ? el('span', { textContent: db.name }) : el('span', { className: 'absent', textContent: 'deleted' });
+      return el('tr', { className: row.state },
+        el('td', {}, el('strong', { textContent: any.code })),
+        el('td', {}, dbName),
+        el('td', {}, cacheName),
+        el('td', { textContent: state.regions.get(any.regionId) ?? any.regionId }),
+        el('td', { textContent: state.currencies.get(any.currencyId) ?? any.currencyId }),
+        el('td', {}, pill(kind, text)),
+        el('td', {}, db ? actionsFor(db) : null));
+    }));
   }
 
-  async function loadCountries() {
-    const { json } = await call('GET', '/api/countries');
-    $('countries').replaceChildren(...json.data.map(c => el('tr', {},
-      el('td', { textContent: c.code }),
-      el('td', { textContent: c.name }),
-      el('td', { textContent: regions.get(c.regionId) ?? c.regionId }),
-      el('td', { textContent: currencies.get(c.currencyId) ?? c.currencyId }),
-      el('td', { className: 'actions' },
-        el('button', { className: 'small', textContent: 'Rename', onclick: () => rename(c, false) }), ' ',
-        el('button', { className: 'small', textContent: 'Rename outside EF', onclick: () => rename(c, true) }), ' ',
-        el('button', { className: 'small', textContent: 'Delete', onclick: () => remove(c) })))));
+  function actionsFor(country) {
+    const code = country.code;
+    if (state.editing?.code === code) {
+      const outside = state.editing.outside;
+      const input = el('input', { value: country.name, style: 'width: 140px', placeholder: 'New name' });
+      const save = async () => {
+        const name = input.value.trim();
+        state.editing = null;
+        const label = outside ? `Renamed ${code} outside EF Core to "${name}"` : `Renamed ${code} to "${name}"`;
+        const result = outside
+          ? await call('POST', `/api/outside/countries/${code}/rename`, { name }, label)
+          : await call('PUT', `/api/countries/${code}`, { name }, label);
+        showLast(label, result, outside && result.ok
+          ? { note: ['bad', 'Cache not told', 'The database changed without EF Core, so LookupReplica does not know. The cache now shows the old name until it is reloaded.'] }
+          : {});
+        await refresh();
+      };
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { state.editing = null; refresh(); } });
+      setTimeout(() => input.focus());
+      return el('div', { className: 'actions' },
+        input,
+        el('button', { className: 'small primary', textContent: outside ? 'Save outside EF' : 'Save', onclick: save }),
+        el('button', { className: 'small', textContent: 'Cancel', onclick: () => { state.editing = null; refresh(); } }));
+    }
+    if (state.deleting === code) {
+      return el('div', { className: 'actions' },
+        el('button', { className: 'small danger', textContent: `Delete ${code}`, onclick: async () => {
+          state.deleting = null;
+          const label = `Deleted ${code}`;
+          showLast(label, await call('DELETE', `/api/countries/${code}`, null, label));
+          await refresh();
+        } }),
+        el('button', { className: 'small', textContent: 'Keep', onclick: () => { state.deleting = null; refresh(); } }));
+    }
+    return el('div', { className: 'actions' },
+      el('button', { className: 'small', textContent: 'Rename', title: 'Saved through EF Core: the cache reloads', onclick: () => { state.editing = { code, outside: false }; state.deleting = null; refresh(); } }),
+      el('button', { className: 'small', textContent: 'Rename outside EF', title: 'Written around LookupReplica, like another service or a SQL script', onclick: () => { state.editing = { code, outside: true }; state.deleting = null; refresh(); } }),
+      el('button', { className: 'small', textContent: 'Delete', onclick: () => { state.deleting = code; state.editing = null; refresh(); } }));
   }
 
-  async function rename(country, outside) {
-    const name = prompt(outside
-      ? `New name for ${country.code}, written WITHOUT LookupReplica (the cache is not told):`
-      : `New name for ${country.code}:`, country.name);
-    if (!name) return;
-    const url = outside ? `/api/outside/countries/${country.code}/rename` : `/api/countries/${country.code}`;
-    await call(outside ? 'POST' : 'PUT', url, { name });
-    await refreshAll();
+  // ---- Other tables -------------------------------------------------------------------------
+
+  function renderOthers(tables) {
+    $('others').replaceChildren(...tables.map(t => {
+      const [kind, text] = tableSync(t);
+      const columns = Object.keys((t.rows[0]?.database ?? t.rows[0]?.cache) ?? {}).filter(c => c !== 'id');
+      return el('div', {},
+        el('div', { className: 'row', style: 'justify-content: space-between; margin-bottom: 6px' }, el('strong', { textContent: t.table }), pill(kind, text)),
+        t.cached ? null : el('div', { className: 'muted', style: 'font-size:12px; margin-bottom: 6px', textContent: `Not cached: ${t.notCachedReason}. Its queries go to the database.` }),
+        el('table', {},
+          el('thead', {}, el('tr', {}, ...columns.map(c => el('th', { textContent: c })), el('th', { textContent: 'Sync' }))),
+          el('tbody', {}, ...t.rows.map(row => {
+            const values = row.database ?? row.cache;
+            const [rowKind, rowText] = t.cached ? SYNC[row.state] : ['gray', 'database only'];
+            return el('tr', {}, ...columns.map(c => el('td', { textContent: values[c] })), el('td', {}, pill(rowKind, rowText)));
+          }))));
+    }));
   }
 
-  async function remove(country) {
-    if (!confirm(`Delete ${country.code} ${country.name}?`)) return;
-    await call('DELETE', `/api/countries/${country.code}`);
-    await refreshAll();
+  function fillSelects() {
+    if ($('newRegion').options.length) return;
+    $('newRegion').replaceChildren(...[...state.regions].map(([id, name]) => el('option', { value: id, textContent: name, selected: name === 'Europe' })));
+    $('newCurrency').replaceChildren(...[...state.currencies].map(([id, code]) => el('option', { value: id, textContent: code })));
   }
 
-  async function loadCache() {
-    const { json } = await call('GET', '/api/cache');
-    $('cache').replaceChildren(...json.data.map(t => el('div', { style: 'margin-bottom:12px' },
-      el('div', {},
-        el('strong', { textContent: t.table }), ' ',
-        t.cached
-          ? el('span', { className: 'tag cache', textContent: `${t.rowCount} rows · loaded ${new Date(t.loadedAt).toLocaleTimeString()}` })
-          : el('span', { className: 'tag db', textContent: 'not cached' })),
-      el('div', { className: 'muted key', textContent: `key: ${t.key}` }),
-      t.cached ? el('pre', { textContent: t.rows.map(r => JSON.stringify(r)).join('\n') }) : '')));
+  async function renderLog() {
+    const entries = await (await fetch('/api/log')).json();
+    $('log').replaceChildren(...entries.map(e => {
+      const [kind, tag, text] = describe(e.message);
+      return el('li', {}, el('span', { className: 'when', textContent: new Date(e.time).toLocaleTimeString() }), pill(kind, tag), ' ', el('span', { textContent: text }));
+    }));
   }
 
-  async function loadDatabase() {
-    const { json } = await call('GET', '/api/database/countries');
-    $('database').replaceChildren(el('pre', { textContent: json.data.map(r => JSON.stringify(r)).join('\n') }));
-  }
-
-  async function loadLog() {
-    const response = await fetch('/api/log');
-    const entries = await response.json();
-    $('log').replaceChildren(...entries.map(e => el('li', {},
-      el('span', { className: 'muted', textContent: new Date(e.time).toLocaleTimeString() + ' ' }), tag(e.message))));
-  }
-
-  async function refreshAll() {
-    await loadCountries();
-    await loadCache();
-    await loadDatabase();
-    await loadLog();
-  }
-
-  $('refreshCountries').onclick = loadCountries;
-  $('refreshCache').onclick = loadCache;
-  $('refreshDatabase').onclick = loadDatabase;
-  $('refreshLog').onclick = loadLog;
-  $('reloadCache').onclick = async () => { await call('POST', '/api/cache/reload'); await refreshAll(); };
-
-  document.querySelectorAll('[data-get]').forEach(button => button.onclick = async () => {
-    let url = button.dataset.get;
-    if (url === 'find') url = `/api/countries/${encodeURIComponent($('findCode').value.trim())}`;
-    if (url === 'region') url = `/api/regions/${encodeURIComponent($('regionName').value)}/countries`;
-    const { json } = await call('GET', url);
-    $('queryResult').classList.remove('muted');
-    $('queryResult').textContent = JSON.stringify(json?.data ?? json, null, 2);
-    await loadLog();
-  });
+  // ---- Actions ------------------------------------------------------------------------------
 
   $('addForm').onsubmit = async event => {
     event.preventDefault();
-    const { ok } = await call('POST', '/api/countries', {
-      code: $('newCode').value.trim(),
-      name: $('newName').value.trim(),
-      regionId: Number($('newRegion').value),
-      currencyId: Number($('newCurrency').value),
-    });
-    if (ok) event.target.reset();
-    await refreshAll();
+    const code = $('newCode').value.trim().toUpperCase();
+    const name = $('newName').value.trim();
+    const label = `Added ${code} ${name}`;
+    const result = await call('POST', '/api/countries', {
+      code, name, regionId: Number($('newRegion').value), currencyId: Number($('newCurrency').value),
+    }, label);
+    showLast(label, result);
+    if (result.ok) { $('newCode').value = ''; $('newName').value = ''; }
+    await refresh();
   };
 
-  (async () => {
-    await loadReferenceData();
-    await refreshAll();
-  })();
+  $('reload').onclick = async () => {
+    const label = 'Reloaded the cache from the database';
+    showLast(label, await call('POST', '/api/cache/reload', null, label));
+    await refresh();
+  };
+
+  const QUERIES = {
+    list: () => ['List countries', '/api/countries'],
+    find: () => { const c = $('findCode').value.trim().toUpperCase(); return [`Find country ${c}`, `/api/countries/${encodeURIComponent(c)}`]; },
+    join: () => ['Countries with their currency', '/api/countries-with-currency'],
+    region: () => { const r = $('regionName').value; return [`Countries in ${r}`, `/api/regions/${encodeURIComponent(r)}/countries`]; },
+    orders: () => ['Orders', '/api/orders'],
+    statuses: () => ['Statuses', '/api/statuses'],
+  };
+  document.querySelectorAll('[data-query]').forEach(button => button.onclick = async () => {
+    const [label, url] = QUERIES[button.dataset.query]();
+    const result = await call('GET', url, null, label);
+    showLast(label, result, { data: result.data });
+    renderLog();
+  });
+
+  refresh();
 </script>
 </body>
 </html>
