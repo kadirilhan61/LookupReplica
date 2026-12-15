@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>LookupReplica</RootNamespace>
+    <PackageId>LookupReplica.EntityFrameworkCore</PackageId>
+    <Description>Replicates EF Core lookup (reference data) tables into an in-memory or distributed cache when the application starts, answers LINQ queries on them (Where, FirstOrDefault, ToList, Count...) from the cache instead of the database, and keeps the cache in sync with SaveChanges.</Description>
+    <!--
+      EF1001: IQueryCompiler and QueryCompiler are EF Core internal APIs. LookupReplica decorates
+      the query compiler on purpose; that is how it answers queries without touching the database.
+      EF9100: IQueryCompiler.PrecompileQuery (EF Core 9+) is experimental; it is only passed through.
+    -->
+    <NoWarn>$(NoWarn);EF1001;EF9100</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LookupReplica.Core\LookupReplica.Core.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,32 @@
+name: Bug report
+description: Something does not work, or a cached query returns a different result than the database.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Query and entity
+      description: The LINQ query, the entity it targets and how the entity is marked as a lookup table.
+      render: csharp
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: LookupReplica, .NET, EF Core and database provider.
+      placeholder: LookupReplica 0.1.0, .NET 10, EF Core 10.0.1, SQL Server
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Cache mode
+      options: [InMemory, Distributed, Hybrid]

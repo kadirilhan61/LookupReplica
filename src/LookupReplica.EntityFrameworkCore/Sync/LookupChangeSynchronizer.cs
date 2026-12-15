@@ -1,0 +1,147 @@
+using System.Runtime.CompilerServices;
+using System.Transactions;
+using Microsoft.EntityFrameworkCore;
+
+namespace LookupReplica.Internal;
+
+/// <summary>
+/// Reloads cached lookup tables after they change through EF Core. Changes inside a transaction are
+/// reloaded only once it commits, so the cache never holds rows that may still be rolled back.
+/// </summary>
+internal static class LookupChangeSynchronizer
+{
+    private static readonly ConditionalWeakTable<DbContext, State> States = new();
+
+    /// <summary>Notes which cached tables have pending changes, before <c>SaveChanges</c> writes them.</summary>
+    public static void CaptureSaving(DbContext context)
+    {
+        var lookups = LookupModelInfo.For(context.Model);
+        if (!lookups.HasCacheableTables || LookupReplicaRuntime.From(context) is null)
+        {
+            return;
+        }
+
+        HashSet<string>? changed = null;
+        foreach (var entry in context.ChangeTracker.Entries())
+        {
+            if (entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                && lookups.Find(entry.Metadata) is { IsCacheable: true } table)
+            {
+                (changed ??= new HashSet<string>(StringComparer.Ordinal)).Add(table.EntityType.Name);
+            }
+        }
+
+        if (changed is not null)
+        {
+            States.GetOrCreateValue(context).Saving = changed;
+        }
+        else if (States.TryGetValue(context, out var state))
+        {
+            state.Saving = null;
+        }
+    }
+
+    public static void SaveCompleted(DbContext context)
+    {
+        if (TakeSaving(context) is { } changed)
+        {
+            TablesChanged(context, changed);
+        }
+    }
+
+    public static Task SaveCompletedAsync(DbContext context, CancellationToken cancellationToken)
+        => TakeSaving(context) is { } changed
+            ? TablesChangedAsync(context, changed, cancellationToken)
+            : Task.CompletedTask;
+
+    public static void SaveFailed(DbContext context) => TakeSaving(context);
+
+    public static void TablesChanged(DbContext context, IReadOnlyCollection<string> tables)
+    {
+        if (LookupReplicaRuntime.From(context) is { } runtime && !DeferUntilCommit(context, runtime, tables))
+        {
+            runtime.Loader.ReloadChanged(context.GetType(), tables);
+        }
+    }
+
+    public static Task TablesChangedAsync(DbContext context, IReadOnlyCollection<string> tables, CancellationToken cancellationToken)
+        => LookupReplicaRuntime.From(context) is { } runtime && !DeferUntilCommit(context, runtime, tables)
+            ? runtime.Loader.ReloadChangedAsync(context.GetType(), tables, cancellationToken)
+            : Task.CompletedTask;
+
+    public static void TransactionCommitted(DbContext context)
+    {
+        if (TakePending(context) is { } pending && LookupReplicaRuntime.From(context) is { } runtime)
+        {
+            runtime.Loader.ReloadChanged(context.GetType(), pending);
+        }
+    }
+
+    public static Task TransactionCommittedAsync(DbContext context, CancellationToken cancellationToken)
+        => TakePending(context) is { } pending && LookupReplicaRuntime.From(context) is { } runtime
+            ? runtime.Loader.ReloadChangedAsync(context.GetType(), pending, cancellationToken)
+            : Task.CompletedTask;
+
+    public static void TransactionRolledBack(DbContext context) => TakePending(context);
+
+    private static bool DeferUntilCommit(DbContext context, LookupReplicaRuntime runtime, IReadOnlyCollection<string> tables)
+    {
+        if (context.Database.CurrentTransaction is not null)
+        {
+            var state = States.GetOrCreateValue(context);
+            (state.PendingCommit ??= new HashSet<string>(StringComparer.Ordinal)).UnionWith(tables);
+            return true;
+        }
+
+        if (Transaction.Current is { } ambient)
+        {
+            var contextType = context.GetType();
+            var changed = tables.ToHashSet(StringComparer.Ordinal);
+            ambient.TransactionCompleted += (_, e) =>
+            {
+                if (e.Transaction?.TransactionInformation.Status != TransactionStatus.Committed)
+                {
+                    return;
+                }
+
+                // The reload must not enlist in the transaction that just completed.
+                using var suppress = new TransactionScope(TransactionScopeOption.Suppress);
+                runtime.Loader.ReloadChanged(contextType, changed);
+            };
+            return true;
+        }
+
+        return false;
+    }
+
+    private static HashSet<string>? TakeSaving(DbContext context)
+    {
+        if (!States.TryGetValue(context, out var state))
+        {
+            return null;
+        }
+
+        var changed = state.Saving;
+        state.Saving = null;
+        return changed;
+    }
+
+    private static HashSet<string>? TakePending(DbContext context)
+    {
+        if (!States.TryGetValue(context, out var state))
+        {
+            return null;
+        }
+
+        var pending = state.PendingCommit;
+        state.PendingCommit = null;
+        return pending;
+    }
+
+    private sealed class State
+    {
+        public HashSet<string>? Saving { get; set; }
+
+        public HashSet<string>? PendingCommit { get; set; }
+    }
+}

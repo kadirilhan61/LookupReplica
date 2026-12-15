@@ -1,0 +1,192 @@
+using System.Collections;
+using System.Linq.Expressions;
+using System.Reflection;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Query.Internal;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace LookupReplica.Internal;
+
+/// <summary>
+/// Decorates EF Core's query compiler. Every LINQ query passes through it: a query that only reads
+/// cached lookup tables with supported operators runs in memory against the cached rows; every
+/// other query goes to EF Core's own compiler and the database.
+/// </summary>
+internal sealed class LookupQueryCompiler : IQueryCompiler
+{
+    private static readonly MethodInfo OfTypeMethod = typeof(Enumerable).GetMethod(nameof(Enumerable.OfType))!;
+
+    private readonly IQueryCompiler _inner;
+    private readonly ICurrentDbContext _currentContext;
+    private LookupReplicaRuntime? _runtime;
+    private bool _runtimeResolved;
+
+    public LookupQueryCompiler(IServiceProvider services, ICurrentDbContext currentContext)
+    {
+        // Built from EF Core's own service provider so that the constructor signature, which
+        // changes between EF Core versions, never has to be known here.
+        _inner = ActivatorUtilities.CreateInstance<QueryCompiler>(services);
+        _currentContext = currentContext;
+    }
+
+    private LookupReplicaRuntime? Runtime
+    {
+        get
+        {
+            if (!_runtimeResolved)
+            {
+                _runtime = LookupReplicaRuntime.From(_currentContext.Context);
+                _runtimeResolved = true;
+            }
+
+            return _runtime;
+        }
+    }
+
+    public TResult Execute<TResult>(Expression query)
+    {
+        var plan = Plan(query, typeof(TResult), async: false);
+        if (plan.CacheQuery is not null)
+        {
+            return InMemoryQueryExecutor.Execute<TResult>(plan.CacheProvider!, plan.CacheQuery);
+        }
+
+        var result = _inner.Execute<TResult>(query);
+        if (plan.MutatedTables is not null && result is int and > 0)
+        {
+            LookupChangeSynchronizer.TablesChanged(_currentContext.Context, plan.MutatedTables);
+        }
+
+        return result;
+    }
+
+    public TResult ExecuteAsync<TResult>(Expression query, CancellationToken cancellationToken)
+    {
+        var plan = Plan(query, typeof(TResult), async: true);
+        if (plan.CacheQuery is not null)
+        {
+            return InMemoryQueryExecutor.ExecuteAsync<TResult>(plan.CacheProvider!, plan.CacheQuery, cancellationToken);
+        }
+
+        var result = _inner.ExecuteAsync<TResult>(query, cancellationToken);
+        if (plan.MutatedTables is not null && result is Task<int> affectedRows)
+        {
+            return (TResult)(object)SyncAfterBulkChangeAsync(affectedRows, plan.MutatedTables, cancellationToken);
+        }
+
+        return result;
+    }
+
+    public Func<QueryContext, TResult> CreateCompiledQuery<TResult>(Expression query)
+        => _inner.CreateCompiledQuery<TResult>(query);
+
+    public Func<QueryContext, TResult> CreateCompiledAsyncQuery<TResult>(Expression query)
+        => _inner.CreateCompiledAsyncQuery<TResult>(query);
+
+#if NET9_0_OR_GREATER
+    public Expression<Func<QueryContext, TResult>> PrecompileQuery<TResult>(Expression query, bool async)
+        => _inner.PrecompileQuery<TResult>(query, async);
+#endif
+
+    private async Task<int> SyncAfterBulkChangeAsync(Task<int> affectedRows, IReadOnlyCollection<string> tables, CancellationToken cancellationToken)
+    {
+        var count = await affectedRows.ConfigureAwait(false);
+        if (count > 0)
+        {
+            await LookupChangeSynchronizer.TablesChangedAsync(_currentContext.Context, tables, cancellationToken).ConfigureAwait(false);
+        }
+
+        return count;
+    }
+
+    private QueryPlan Plan(Expression query, Type resultType, bool async)
+    {
+        var runtime = Runtime;
+        if (runtime is null)
+        {
+            return default;
+        }
+
+        var context = _currentContext.Context;
+        var lookups = LookupModelInfo.For(context.Model);
+        if (!lookups.HasCacheableTables)
+        {
+            return default;
+        }
+
+        var analysis = LookupQueryAnalyzer.Analyze(query, context.Model, lookups);
+        if (analysis.IsBulkMutation)
+        {
+            var mutated = analysis.CacheableTableNames();
+            LogDatabase(runtime, analysis.UnsupportedReason!);
+            return new QueryPlan(null, null, mutated.Count > 0 ? mutated : null);
+        }
+
+        if (analysis.IsLoad)
+        {
+            return default;
+        }
+
+        var reason = analysis.Bypass ? "BypassLookupCache() was used"
+            : analysis.UnsupportedReason
+            ?? (analysis.Roots.Count == 0 ? "the query reads no table" : null)
+            ?? (async && !InMemoryQueryExecutor.SupportsAsyncResult(resultType) ? $"async result {resultType.Name} is not supported" : null);
+        if (reason is not null)
+        {
+            LogDatabase(runtime, reason);
+            return default;
+        }
+
+        var sources = new Dictionary<IEntityType, IQueryable>(analysis.Roots.Count);
+        IQueryProvider? provider = null;
+        foreach (var (entityType, table) in analysis.Roots)
+        {
+            var snapshot = runtime.Cache.Get(runtime.GetKey(context.GetType(), table.EntityType));
+            if (snapshot is null)
+            {
+                // Not loaded yet, too large, or failed to load: the database answers.
+                LogDatabase(runtime, $"{table.EntityType.DisplayName()} is not in the cache");
+                return default;
+            }
+
+            var source = CreateQueryable(snapshot, entityType.ClrType);
+            sources[entityType] = source;
+            provider ??= source.Provider;
+        }
+
+        if (runtime.QueryLogger.IsEnabled(LogLevel.Debug))
+        {
+            runtime.QueryLogger.LogDebug(
+                "Answered from cache: {Tables}",
+                string.Join(", ", analysis.Roots.Keys.Select(e => e.DisplayName())));
+        }
+
+        return new QueryPlan(new LookupQueryRewriter(sources).Visit(query), provider, null);
+    }
+
+    private static void LogDatabase(LookupReplicaRuntime runtime, string reason)
+    {
+        if (runtime.QueryLogger.IsEnabled(LogLevel.Debug))
+        {
+            runtime.QueryLogger.LogDebug("Sent to database: {Reason}", reason);
+        }
+    }
+
+    private static IQueryable CreateQueryable(LookupSnapshot snapshot, Type clrType)
+    {
+        // A query on a derived type of a cached hierarchy reads the root type's rows.
+        var rows = snapshot.EntityType == clrType
+            ? snapshot.Items
+            : (IEnumerable)OfTypeMethod.MakeGenericMethod(clrType).Invoke(null, [snapshot.Items])!;
+
+        return Queryable.AsQueryable(rows);
+    }
+
+    private readonly record struct QueryPlan(
+        Expression? CacheQuery,
+        IQueryProvider? CacheProvider,
+        IReadOnlyCollection<string>? MutatedTables);
+}

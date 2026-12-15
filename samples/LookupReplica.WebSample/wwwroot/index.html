@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LookupReplica · web sample</title>
+  <style>
+    :root {
+      --ink: #1c2230; --muted: #667085; --line: #e3e6eb; --bg: #f5f6f8; --card: #fff;
+      --cache: #0b7a3b; --cache-bg: #e8f5ee; --db: #9a5b00; --db-bg: #fdf3e3; --load: #5b3fa0; --load-bg: #efeafa;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+    header { padding: 20px 28px 16px; background: var(--ink); color: #fff; }
+    header h1 { margin: 0; font-size: 20px; }
+    header p { margin: 4px 0 0; color: #b8c0cc; }
+    .legend { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px 28px 32px; }
+    section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; }
+    section.wide { grid-column: 1 / -1; }
+    h2 { margin: 0 0 4px; font-size: 15px; }
+    .hint { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    button { font: inherit; padding: 5px 10px; border: 1px solid #cdd2da; border-radius: 6px; background: #fff; cursor: pointer; }
+    button:hover { background: #f0f2f5; }
+    button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+    button.small { padding: 2px 8px; font-size: 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    input, select { font: inherit; padding: 5px 8px; border: 1px solid #cdd2da; border-radius: 6px; }
+    input.code { width: 60px; text-transform: uppercase; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; }
+    .cache { color: var(--cache); background: var(--cache-bg); }
+    .db { color: var(--db); background: var(--db-bg); }
+    .load { color: var(--load); background: var(--load-bg); }
+    .entries { list-style: none; margin: 0; padding: 0; }
+    .entries li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+    .entries code { font-size: 12px; }
+    .entries .lines { margin-top: 4px; display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+    pre { margin: 0; padding: 10px; background: #f7f8fa; border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 260px; font-size: 12px; }
+    .status-ok { color: var(--cache); } .status-err { color: #b42318; }
+    .muted { color: var(--muted); }
+    td.actions button { white-space: nowrap; margin: 2px 0; }
+    .key { overflow-wrap: anywhere; font-size: 12px; }
+    .scroll { max-height: 320px; overflow: auto; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<header>
+  <h1>LookupReplica · web sample</h1>
+  <p>EF Core InMemory provider · lookup tables: Country, Region, Currency · regular tables: Order, Status (query filter)</p>
+  <div class="legend">
+    <span class="tag cache">Answered from cache</span>
+    <span class="tag db">Sent to database</span>
+    <span class="tag load">Loaded into the cache</span>
+  </div>
+</header>
+
+<main>
+  <section>
+    <h2>Countries</h2>
+    <p class="hint">GET /api/countries · lookup table, answered from the cache</p>
+    <div class="row"><button id="refreshCountries">Refresh countries</button></div>
+    <table>
+      <thead><tr><th>Code</th><th>Name</th><th>Region</th><th>Currency</th><th></th></tr></thead>
+      <tbody id="countries"></tbody>
+    </table>
+
+    <h2 style="margin-top:18px">Add a country</h2>
+    <p class="hint">POST /api/countries · SaveChanges reloads the Country table</p>
+    <form id="addForm" class="row">
+      <input id="newCode" class="code" maxlength="2" placeholder="IT" required>
+      <input id="newName" placeholder="Italy" required>
+      <select id="newRegion"></select>
+      <select id="newCurrency"></select>
+      <button class="primary" type="submit">Add</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>Queries</h2>
+    <p class="hint">Each button calls one endpoint. Watch which line it writes under "Requests".</p>
+    <div class="row">
+      <input id="findCode" class="code" maxlength="2" value="TR">
+      <button data-get="find">Find by code</button>
+      <span class="muted">cache</span>
+    </div>
+    <div class="row"><button data-get="/api/countries-with-currency">Countries with currency (join)</button><span class="muted">cache</span></div>
+    <div class="row">
+      <select id="regionName"><option>Europe</option><option>Asia</option><option>Americas</option></select>
+      <button data-get="region">Countries in region (navigation)</button>
+      <span class="muted">database</span>
+    </div>
+    <div class="row"><button data-get="/api/orders">Orders (regular table)</button><span class="muted">database</span></div>
+    <div class="row"><button data-get="/api/statuses">Statuses (query filter)</button><span class="muted">database</span></div>
+    <h2 style="margin-top:14px">Result</h2>
+    <pre id="queryResult" class="muted">Click a button.</pre>
+  </section>
+
+  <section>
+    <h2>Cache content</h2>
+    <p class="hint">GET /api/cache · what LookupReplica holds in memory right now</p>
+    <div class="row">
+      <button id="refreshCache">Refresh cache view</button>
+      <button id="reloadCache">Reload all tables</button>
+    </div>
+    <div id="cache" class="scroll"></div>
+  </section>
+
+  <section>
+    <h2>Database content (Country)</h2>
+    <p class="hint">GET /api/database/countries · BypassLookupCache(), the real rows</p>
+    <div class="row"><button id="refreshDatabase">Refresh database view</button></div>
+    <div id="database" class="scroll"></div>
+  </section>
+
+  <section>
+    <h2>Requests</h2>
+    <p class="hint">Every request from this page and the LookupReplica lines it wrote, newest first</p>
+    <ul id="requests" class="entries scroll"></ul>
+  </section>
+
+  <section>
+    <h2>Log</h2>
+    <p class="hint">GET /api/log · every LookupReplica line since start, including the startup load</p>
+    <div class="row"><button id="refreshLog">Refresh log</button></div>
+    <ul id="log" class="entries scroll"></ul>
+  </section>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const regions = new Map();
+  const currencies = new Map();
+  const requests = [];
+
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    for (const child of children) node.append(child);
+    return node;
+  }
+
+  function kind(line) {
+    if (line.startsWith('Answered from cache')) return 'cache';
+    if (line.startsWith('Sent to database')) return 'db';
+    return 'load';
+  }
+
+  function tag(line) { return el('span', { className: `tag ${kind(line)}`, textContent: line }); }
+
+  async function call(method, url, body) {
+    const response = await fetch(url, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await response.json().catch(() => null);
+    if (!url.endsWith('/api/log')) {
+      requests.unshift({ method, url, status: response.status, queries: json?.queries ?? [] });
+      renderRequests();
+    }
+    if (!response.ok) alert(json?.error ?? `${method} ${url} failed with ${response.status}`);
+    return { ok: response.ok, json };
+  }
+
+  function renderRequests() {
+    $('requests').replaceChildren(...requests.slice(0, 30).map(r => {
+      const lines = r.queries.length
+        ? el('div', { className: 'lines' }, ...r.queries.map(tag))
+        : el('div', { className: 'muted', textContent: 'no LookupReplica line' });
+      return el('li', {},
+        el('code', { textContent: `${r.method} ${r.url} ` }),
+        el('span', { className: r.status < 400 ? 'status-ok' : 'status-err', textContent: r.status }),
+        lines);
+    }));
+  }
+
+  async function loadReferenceData() {
+    const [regionResult, currencyResult] = await Promise.all([call('GET', '/api/regions'), call('GET', '/api/currencies')]);
+    for (const r of regionResult.json.data) regions.set(r.id, r.name);
+    for (const c of currencyResult.json.data) currencies.set(c.id, c.code);
+    $('newRegion').replaceChildren(...regionResult.json.data.map(r => el('option', { value: r.id, textContent: r.name })));
+    $('newCurrency').replaceChildren(...currencyResult.json.data.map(c => el('option', { value: c.id, textContent: c.code })));
+  }
+
+  async function loadCountries() {
+    const { json } = await call('GET', '/api/countries');
+    $('countries').replaceChildren(...json.data.map(c => el('tr', {},
+      el('td', { textContent: c.code }),
+      el('td', { textContent: c.name }),
+      el('td', { textContent: regions.get(c.regionId) ?? c.regionId }),
+      el('td', { textContent: currencies.get(c.currencyId) ?? c.currencyId }),
+      el('td', { className: 'actions' },
+        el('button', { className: 'small', textContent: 'Rename', onclick: () => rename(c, false) }), ' ',
+        el('button', { className: 'small', textContent: 'Rename outside EF', onclick: () => rename(c, true) }), ' ',
+        el('button', { className: 'small', textContent: 'Delete', onclick: () => remove(c) })))));
+  }
+
+  async function rename(country, outside) {
+    const name = prompt(outside
+      ? `New name for ${country.code}, written WITHOUT LookupReplica (the cache is not told):`
+      : `New name for ${country.code}:`, country.name);
+    if (!name) return;
+    const url = outside ? `/api/outside/countries/${country.code}/rename` : `/api/countries/${country.code}`;
+    await call(outside ? 'POST' : 'PUT', url, { name });
+    await refreshAll();
+  }
+
+  async function remove(country) {
+    if (!confirm(`Delete ${country.code} ${country.name}?`)) return;
+    await call('DELETE', `/api/countries/${country.code}`);
+    await refreshAll();
+  }
+
+  async function loadCache() {
+    const { json } = await call('GET', '/api/cache');
+    $('cache').replaceChildren(...json.data.map(t => el('div', { style: 'margin-bottom:12px' },
+      el('div', {},
+        el('strong', { textContent: t.table }), ' ',
+        t.cached
+          ? el('span', { className: 'tag cache', textContent: `${t.rowCount} rows · loaded ${new Date(t.loadedAt).toLocaleTimeString()}` })
+          : el('span', { className: 'tag db', textContent: 'not cached' })),
+      el('div', { className: 'muted key', textContent: `key: ${t.key}` }),
+      t.cached ? el('pre', { textContent: t.rows.map(r => JSON.stringify(r)).join('\n') }) : '')));
+  }
+
+  async function loadDatabase() {
+    const { json } = await call('GET', '/api/database/countries');
+    $('database').replaceChildren(el('pre', { textContent: json.data.map(r => JSON.stringify(r)).join('\n') }));
+  }
+
+  async function loadLog() {
+    const response = await fetch('/api/log');
+    const entries = await response.json();
+    $('log').replaceChildren(...entries.map(e => el('li', {},
+      el('span', { className: 'muted', textContent: new Date(e.time).toLocaleTimeString() + ' ' }), tag(e.message))));
+  }
+
+  async function refreshAll() {
+    await loadCountries();
+    await loadCache();
+    await loadDatabase();
+    await loadLog();
+  }
+
+  $('refreshCountries').onclick = loadCountries;
+  $('refreshCache').onclick = loadCache;
+  $('refreshDatabase').onclick = loadDatabase;
+  $('refreshLog').onclick = loadLog;
+  $('reloadCache').onclick = async () => { await call('POST', '/api/cache/reload'); await refreshAll(); };
+
+  document.querySelectorAll('[data-get]').forEach(button => button.onclick = async () => {
+    let url = button.dataset.get;
+    if (url === 'find') url = `/api/countries/${encodeURIComponent($('findCode').value.trim())}`;
+    if (url === 'region') url = `/api/regions/${encodeURIComponent($('regionName').value)}/countries`;
+    const { json } = await call('GET', url);
+    $('queryResult').classList.remove('muted');
+    $('queryResult').textContent = JSON.stringify(json?.data ?? json, null, 2);
+    await loadLog();
+  });
+
+  $('addForm').onsubmit = async event => {
+    event.preventDefault();
+    const { ok } = await call('POST', '/api/countries', {
+      code: $('newCode').value.trim(),
+      name: $('newName').value.trim(),
+      regionId: Number($('newRegion').value),
+      currencyId: Number($('newCurrency').value),
+    });
+    if (ok) event.target.reset();
+    await refreshAll();
+  };
+
+  (async () => {
+    await loadReferenceData();
+    await refreshAll();
+  })();
+</script>
+</body>
+</html>

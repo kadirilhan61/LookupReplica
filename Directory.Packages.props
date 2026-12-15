@@ -1,0 +1,38 @@
+<Project>
+
+  <!--
+    The library depends on the lowest patch of each EF Core major that has no known vulnerability,
+    so applications are not forced to upgrade. The tests run on the latest patch (EfCoreTestVersion),
+    which also brings in the latest Relational transitively.
+  -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <EfCoreVersion>8.0.10</EfCoreVersion>
+    <ExtensionsVersion>8.0.0</ExtensionsVersion>
+    <EfCoreTestVersion>8.0.34</EfCoreTestVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net9.0'">
+    <EfCoreVersion>9.0.0</EfCoreVersion>
+    <ExtensionsVersion>9.0.0</ExtensionsVersion>
+    <EfCoreTestVersion>9.0.23</EfCoreTestVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <EfCoreVersion>10.0.0</EfCoreVersion>
+    <ExtensionsVersion>10.0.0</ExtensionsVersion>
+    <EfCoreTestVersion>10.0.16</EfCoreTestVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="$(EfCoreVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="$(ExtensionsVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="$(EfCoreTestVersion)" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="$(EfCoreTestVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="$(EfCoreTestVersion)" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
+    <PackageVersion Include="xunit.v3" Version="3.2.2" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+</Project>

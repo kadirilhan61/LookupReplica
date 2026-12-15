@@ -1,0 +1,191 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace LookupReplica.Tests;
+
+public sealed class QueryInterceptionTests
+{
+    private static CancellationToken Ct => TestHost.Ct;
+
+    [Fact]
+    public async Task ToList_on_a_lookup_table_is_served_from_the_cache()
+    {
+        await using var host = await TestHost.CreateAsync();
+
+        var codes = host.NewContext().Countries.OrderBy(c => c.Id).Select(c => c.Code).ToList();
+
+        Assert.Equal(new[] { "TR", "FR", "JP" }, codes);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task Where_and_FirstOrDefault_with_a_captured_variable_are_served_from_the_cache()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var code = "TR";
+
+        var country = host.NewContext().Countries.Where(c => c.Code == code).FirstOrDefault();
+
+        Assert.Equal("Türkiye", country?.Name);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task Async_operators_are_served_from_the_cache()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var context = host.NewContext();
+
+        var european = await context.Countries.Where(c => c.RegionId == 1).OrderBy(c => c.Code).ToListAsync(Ct);
+        var japan = await context.Countries.FirstOrDefaultAsync(c => c.Code == "JP", Ct);
+        var count = await context.Countries.CountAsync(Ct);
+        var hasEuro = await context.Currencies.AnyAsync(c => c.Code == "EUR", Ct);
+        var streamed = new List<string>();
+        await foreach (var region in context.Regions.OrderBy(r => r.Name).AsAsyncEnumerable().WithCancellation(Ct))
+        {
+            streamed.Add(region.Name);
+        }
+
+        Assert.Equal(new[] { "FR", "TR" }, european.Select(c => c.Code));
+        Assert.Equal("Japan", japan?.Name);
+        Assert.Equal(3, count);
+        Assert.True(hasEuro);
+        Assert.Equal(new[] { "Asia", "Europe" }, streamed);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task First_on_no_match_throws_like_EF_Core()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var context = host.NewContext();
+
+        Assert.Throws<InvalidOperationException>(() => context.Countries.First(c => c.Code == "XX"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => context.Countries.FirstAsync(c => c.Code == "XX", Ct));
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task A_join_between_lookup_tables_is_served_from_the_cache()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var context = host.NewContext();
+
+        var asian = (from c in context.Countries
+                     join r in context.Regions on c.RegionId equals (int?)r.Id
+                     where r.Name == "Asia"
+                     select c.Code).ToList();
+
+        Assert.Equal(new[] { "JP" }, asian);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task Queries_on_other_tables_go_to_the_database()
+    {
+        await using var host = await TestHost.CreateAsync();
+
+        var orders = host.NewContext().Orders.ToList();
+
+        Assert.Single(orders);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task Navigation_access_goes_to_the_database()
+    {
+        await using var host = await TestHost.CreateAsync();
+
+        var european = host.NewContext().Countries
+            .Where(c => c.Region!.Name == "Europe")
+            .OrderBy(c => c.Code)
+            .Select(c => c.Code)
+            .ToList();
+
+        Assert.Equal(new[] { "FR", "TR" }, european);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task Include_goes_to_the_database()
+    {
+        await using var host = await TestHost.CreateAsync();
+
+        var turkiye = host.NewContext().Countries.Include(c => c.Region).First(c => c.Code == "TR");
+
+        Assert.Equal("Europe", turkiye.Region?.Name);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task Cached_results_are_not_tracked()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var context = host.NewContext();
+
+        _ = context.Countries.ToList();
+
+        Assert.Empty(context.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task AsTracking_goes_to_the_database_and_tracks()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var context = host.NewContext();
+
+        var turkiye = context.Countries.AsTracking().First(c => c.Code == "TR");
+
+        Assert.Equal(EntityState.Unchanged, context.Entry(turkiye).State);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task An_entity_with_a_query_filter_is_not_cached()
+    {
+        await using var host = await TestHost.CreateAsync();
+
+        var statuses = host.NewContext().Statuses.ToList();
+
+        Assert.Equal("Active", Assert.Single(statuses).Name);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task BypassLookupCache_goes_to_the_database()
+    {
+        await using var host = await TestHost.CreateAsync();
+
+        var count = host.NewContext().Countries.BypassLookupCache().Count();
+
+        Assert.Equal(3, count);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task Queries_before_the_first_load_go_to_the_database()
+    {
+        await using var host = await TestHost.CreateAsync(load: false);
+
+        Assert.Equal(3, host.NewContext().Countries.Count());
+        Assert.NotEqual(0, host.Commands.Count);
+
+        await host.Loader.LoadAllAsync<TestDbContext>(Ct);
+        host.Commands.Clear();
+
+        Assert.Equal(3, host.NewContext().Countries.Count());
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task A_table_over_MaxRowCount_is_not_cached()
+    {
+        await using var host = await TestHost.CreateAsync(o => o.MaxRowCount = 2);
+
+        Assert.Equal(3, host.NewContext().Countries.Count());
+        Assert.NotEqual(0, host.Commands.Count);
+
+        host.Commands.Clear();
+        Assert.Equal(2, host.NewContext().Regions.Count());
+        Assert.Equal(0, host.Commands.Count);
+    }
+}

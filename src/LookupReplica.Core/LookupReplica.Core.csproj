@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>LookupReplica</RootNamespace>
+    <PackageId>LookupReplica.Core</PackageId>
+    <Description>Core abstractions of LookupReplica: lookup table marking, cache modes, options and the in-memory cache provider. Reference LookupReplica.EntityFrameworkCore to use it with EF Core.</Description>
+  </PropertyGroup>
+
+</Project>
