@@ -57,6 +57,12 @@ internal sealed class LookupQueryAnalyzer : ExpressionVisitor
     /// <summary>The query is an <c>ExecuteUpdate</c> or <c>ExecuteDelete</c>.</summary>
     public bool IsBulkMutation { get; private set; }
 
+    /// <summary>The query calls <c>IgnoreQueryFilters()</c> without filter keys.</summary>
+    public bool IgnoreAllQueryFilters { get; private set; }
+
+    /// <summary>The named query filters the query ignores through <c>IgnoreQueryFilters(keys)</c>.</summary>
+    public HashSet<string> IgnoredQueryFilterKeys { get; } = new(StringComparer.Ordinal);
+
     public static LookupQueryAnalyzer Analyze(Expression query, IModel model, LookupModelInfo lookups)
     {
         var analyzer = new LookupQueryAnalyzer(model, lookups);
@@ -114,6 +120,11 @@ internal sealed class LookupQueryAnalyzer : ExpressionVisitor
 
             NoTracking |= method.Name is nameof(EntityFrameworkQueryableExtensions.AsNoTracking)
                 or nameof(EntityFrameworkQueryableExtensions.AsNoTrackingWithIdentityResolution);
+
+            if (method.Name == nameof(EntityFrameworkQueryableExtensions.IgnoreQueryFilters))
+            {
+                ReadIgnoredQueryFilters(node);
+            }
         }
         else if (declaringType != typeof(Queryable) && declaringType != typeof(Enumerable) && IsEntityFrameworkMethod(method))
         {
@@ -156,6 +167,37 @@ internal sealed class LookupQueryAnalyzer : ExpressionVisitor
         }
 
         return node;
+    }
+
+    private void ReadIgnoredQueryFilters(MethodCallExpression node)
+    {
+        if (node.Arguments.Count == 1)
+        {
+            IgnoreAllQueryFilters = true;
+            return;
+        }
+
+        if (node.Arguments.Count != 2)
+        {
+            Reject("IgnoreQueryFilters has an unsupported shape");
+            return;
+        }
+
+        try
+        {
+            var keys = Expression
+                .Lambda<Func<IReadOnlyCollection<string>>>(
+                    Expression.Convert(node.Arguments[1], typeof(IReadOnlyCollection<string>)))
+                .Compile()();
+            foreach (var key in keys)
+            {
+                IgnoredQueryFilterKeys.Add(key);
+            }
+        }
+        catch (Exception)
+        {
+            Reject("IgnoreQueryFilters filter keys could not be evaluated");
+        }
     }
 
     private void Reject(string reason) => UnsupportedReason ??= reason;

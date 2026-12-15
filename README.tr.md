@@ -64,6 +64,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 - **Her veritabanı için ayrı cache.** Her veritabanının (örneğin her tenant'ın) kendi cache
   kopyası vardır. Bir değişiklik, kaydedildiği veritabanını yeniler; başka bir tenant'ın cache'ine
   dokunmaz.
+- **Global query filter'lar.** Filter'lı lookup tabloları tüm satırlarıyla cache'lenir; EF Core'un
+  query filter'ı cache'teki satırlara güncel context'in değerleriyle uygulanır.
 - **Startup'ta yüklenir.** Tablolar uygulama ayağa kalkarken bir kez okunur.
 - **Güvenlik önlemleri.** `MaxRowCount`'tan fazla satırı olan tablo cache'lenmez. Yüklenemeyen
   tablonun sorguları veritabanına gider.
@@ -199,7 +201,9 @@ ve override edilemez; her sorgunun geçtiği tek nokta query compiler'dır.
 | `Where`, `Select`, `OrderBy`, `First(OrDefault)`, `Single(OrDefault)`, `Any`, `All`, `Count`, `Sum`, `Min`, `Max`, `Skip`, `Take`, `Distinct`, `GroupBy`... | cache |
 | Async karşılıkları (`ToListAsync`, `FirstOrDefaultAsync`, `CountAsync`, `AsAsyncEnumerable`...) | cache |
 | Lookup tabloları arasındaki join'ler ve alt sorgular | cache |
-| `AsNoTracking`, `TagWith`, `IgnoreQueryFilters` | cache (sonucu değiştirmezler) |
+| `AsNoTracking`, `TagWith` | cache (sonucu değiştirmezler) |
+| Global query filter'lar | cache (cache'teki satırlara güncel context'in değerleriyle uygulanır) |
+| `IgnoreQueryFilters` | cache (filter'ın gizleyeceği satırları döndürür) |
 | Entity içermeyen sayı veya projeksiyon döndüren tracking sorgu | cache |
 | Entity döndüren tracking sorgu, `AsTracking()` | veritabanı |
 | Navigation property'ler (`c.Region.Name`), `Include` | veritabanı |
@@ -288,7 +292,10 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
   bağlantı dizesinin parola içermeyen hash'i ile ayrılır. Bir tenant'ı `LoadAllAsync(tenantDb)` ile
   yükleyin; `SaveChanges` kaydedilen tenant'ı yeniler. Tabloları henüz yüklenmemiş tenant'ın sorguları
   veritabanına gider ve periyodik yenileme context'in varsayılan veritabanını yeniler.
-- **Global query filter'ı olan entity'ler henüz cache'lenmez.** Sorguları veritabanına gider.
+- **Global query filter'lar bellekte güncel context'in değerleriyle değerlendirilir.** Veritabanına
+  ihtiyaç duyan bir filter (navigation property'ler, `EF.Functions`, alt sorgular) sorguyu
+  veritabanına gönderir. `IgnoreQueryFilters()` ve EF Core 10'da adlandırılmış filter'ları anahtarla
+  atlama desteklenir.
 - **Kalıtım hiyerarşisinde kök tipi işaretleyin.** Türetilmiş tiplerin sorguları kökün satırlarından yanıtlanır.
 
 ## Uyumluluk
@@ -309,7 +316,7 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - [x] Bir tabloyu veritabanından yalnızca bir örneğin yüklemesi için distributed lock
 - [x] EF Core dışı değişiklikler için periyodik yenileme
 - [x] Tenant veritabanı başına cache
-- [ ] Global query filter desteği
+- [x] Global query filter desteği
 - [ ] Dönen entity'leri isteğe bağlı kopyalama
 - [ ] Metrikler ve OpenTelemetry
 - [ ] Daha hızlı bellek içi sorgular için derlenmiş expression cache'i

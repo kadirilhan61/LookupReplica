@@ -38,7 +38,7 @@ public sealed record TableStatus(
         var cacheKey = LookupCacheKeys.For(options.KeyPrefix, db, entityType.Name);
         var snapshot = cache.Get(cacheKey);
 
-        var databaseRows = (await set.BypassLookupCache().ToListAsync())
+        var databaseRows = (await set.IgnoreQueryFilters().BypassLookupCache().ToListAsync())
             .ToDictionary(row => key.GetValue(row)!, row => JsonSerializer.SerializeToElement(row, Json));
         var cacheRows = snapshot?.Items.Cast<object>()
             .ToDictionary(row => key.GetValue(row)!, row => JsonSerializer.SerializeToElement(row, Json));
@@ -65,10 +65,6 @@ public sealed record TableStatus(
         if (!entityType.IsLookupTable())
         {
             notCachedReason = "not marked as a lookup table";
-        }
-        else if (entityType.GetDeclaredQueryFilters().Count > 0)
-        {
-            notCachedReason = "has a global query filter, which LookupReplica does not cache yet";
         }
         else if (snapshot is null)
         {

@@ -121,20 +121,6 @@ internal sealed class LookupModelInfo
             return "shared-type entity types are not supported";
         }
 
-        if (HasQueryFilter(entityType))
-        {
-            return "entity types with a global query filter are not supported yet";
-        }
-
         return null;
-    }
-
-    private static bool HasQueryFilter(IEntityType entityType)
-    {
-#if NET10_0_OR_GREATER
-        return entityType.GetDeclaredQueryFilters().Count > 0;
-#else
-        return entityType.GetQueryFilter() is not null;
-#endif
     }
 }

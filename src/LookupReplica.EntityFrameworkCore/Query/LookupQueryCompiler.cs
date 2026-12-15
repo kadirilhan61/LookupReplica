@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
@@ -19,6 +20,14 @@ namespace LookupReplica.Internal;
 internal sealed class LookupQueryCompiler : IQueryCompiler
 {
     private static readonly MethodInfo OfTypeMethod = typeof(Enumerable).GetMethod(nameof(Enumerable.OfType))!;
+    private static readonly ConcurrentDictionary<Type, MethodInfo> WhereMethods = new();
+
+    private static readonly MethodInfo WhereMethod = typeof(Queryable).GetMethods()
+        .Single(m => m.Name == nameof(Queryable.Where)
+            && m.GetParameters().Length == 2
+            && m.GetParameters()[1].ParameterType.IsGenericType
+            && m.GetParameters()[1].ParameterType.GetGenericTypeDefinition() == typeof(Expression<>)
+            && m.GetParameters()[1].ParameterType.GetGenericArguments()[0].GetGenericArguments().Length == 2);
 
     private readonly IQueryCompiler _inner;
     private readonly ICurrentDbContext _currentContext;
@@ -165,6 +174,24 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             }
 
             var source = CreateQueryable(snapshot, entityType.ClrType);
+            var filter = LookupQueryFilters.Build(
+                entityType,
+                context,
+                context.Model,
+                analysis.IgnoreAllQueryFilters,
+                analysis.IgnoredQueryFilterKeys,
+                out var filterReason);
+            if (filterReason is not null)
+            {
+                LogDatabase(runtime, filterReason);
+                return default;
+            }
+
+            if (filter is not null)
+            {
+                source = ApplyFilter(source, entityType.ClrType, filter);
+            }
+
             sources[entityType] = source;
             provider ??= source.Provider;
         }
@@ -189,6 +216,12 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         {
             runtime.QueryLogger.LogDebug("Sent to database: {Reason}", reason);
         }
+    }
+
+    private static IQueryable ApplyFilter(IQueryable source, Type clrType, LambdaExpression filter)
+    {
+        var method = WhereMethods.GetOrAdd(clrType, static type => WhereMethod.MakeGenericMethod(type));
+        return (IQueryable)method.Invoke(null, [source, filter])!;
     }
 
     private static IQueryable CreateQueryable(LookupSnapshot snapshot, Type clrType)

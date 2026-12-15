@@ -56,6 +56,9 @@ public class Order
 
 public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(options)
 {
+    /// <summary>Used by the Status query filter to prove the current context's values are applied.</summary>
+    public int MinimumStatusId { get; set; }
+
     public DbSet<Country> Countries => Set<Country>();
 
     public DbSet<Region> Regions => Set<Region>();
@@ -70,6 +73,6 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
     {
         modelBuilder.Entity<Region>().IsLookupTable();
         modelBuilder.Entity<Currency>().IsLookupTable();
-        modelBuilder.Entity<Status>().HasQueryFilter(s => s.IsActive);
+        modelBuilder.Entity<Status>().HasQueryFilter(s => s.IsActive && s.Id >= MinimumStatusId);
     }
 }

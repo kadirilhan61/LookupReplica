@@ -132,7 +132,7 @@
             <button data-query="region">Countries in a region (navigation)</button><span class="pill warn">database</span>
           </div>
           <div class="row"><button data-query="orders">Orders (not a lookup table)</button><span class="pill warn">database</span></div>
-          <div class="row"><button data-query="statuses">Statuses (query filter)</button><span class="pill warn">database</span></div>
+          <div class="row"><button data-query="statuses">Statuses (query filter)</button><span class="pill ok">cache</span></div>
         </div>
       </section>
   </div>
@@ -140,7 +140,7 @@
   <div class="grid">
       <section>
         <h2>Other lookup tables</h2>
-        <p class="hint">Region and Currency are cached. Status is marked as a lookup table but has a query filter, so it is not cached.</p>
+        <p class="hint">Region, Currency and Status are cached. Status has a global query filter, so querying it returns only active rows; the cache holds the whole table.</p>
         <div id="others" class="small-tables"></div>
       </section>
 

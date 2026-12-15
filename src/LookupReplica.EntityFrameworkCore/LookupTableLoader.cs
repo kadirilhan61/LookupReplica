@@ -587,7 +587,8 @@ public sealed class LookupTableLoader
         CancellationToken cancellationToken)
         where TEntity : class
     {
-        var query = context.Set<TEntity>().AsNoTracking().TagWith(LookupReplicaQueryableExtensions.LoadTag);
+        // Query filters are applied to cached rows per query, so the snapshot holds the whole table.
+        var query = context.Set<TEntity>().AsNoTracking().IgnoreQueryFilters().TagWith(LookupReplicaQueryableExtensions.LoadTag);
 
         var count = sync ? query.Count() : await query.CountAsync(cancellationToken).ConfigureAwait(false);
         if (count > maxRowCount)

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
 
 namespace LookupReplica.Tests;
@@ -189,14 +190,62 @@ public sealed class QueryInterceptionTests
     }
 
     [Fact]
-    public async Task An_entity_with_a_query_filter_is_not_cached()
+    public async Task Global_query_filters_are_applied_to_cached_rows()
     {
         await using var host = await TestHost.CreateAsync();
 
         var statuses = host.NewContext().Statuses.ToList();
 
         Assert.Equal("Active", Assert.Single(statuses).Name);
-        Assert.NotEqual(0, host.Commands.Count);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task A_query_filter_uses_the_current_contexts_values()
+    {
+        await using var host = await TestHost.CreateAsync();
+
+        var all = host.NewContext();
+        all.MinimumStatusId = 0;
+        Assert.Equal("Active", Assert.Single(all.Statuses).Name);
+
+        var hidden = host.NewContext();
+        hidden.MinimumStatusId = 2;
+        Assert.Empty(hidden.Statuses.ToList());
+        Assert.Equal(0, await hidden.Statuses.CountAsync(Ct));
+
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task IgnoreQueryFilters_returns_every_cached_row()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var context = host.NewContext();
+
+        var names = context.Statuses.IgnoreQueryFilters().OrderBy(s => s.Id).Select(s => s.Name).ToList();
+
+        Assert.Equal(new[] { "Active", "Archived" }, names);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task A_save_to_a_filtered_table_reloads_all_rows()
+    {
+        await using var host = await TestHost.CreateAsync();
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            var active = await db.Statuses.AsTracking().SingleAsync(s => s.Name == "Active", Ct);
+            active.IsActive = false;
+            await db.SaveChangesAsync(Ct);
+        }
+
+        host.Commands.Clear();
+        var context = host.NewContext();
+        Assert.Empty(context.Statuses.ToList());
+        Assert.Equal(2, context.Statuses.IgnoreQueryFilters().Count());
+        Assert.Equal(0, host.Commands.Count);
     }
 
     [Fact]

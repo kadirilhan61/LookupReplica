@@ -39,7 +39,7 @@ public class Currency
     public string Name { get; set; } = "";
 }
 
-/// <summary>Marked as a lookup table, but has a global query filter, so LookupReplica does not cache it.</summary>
+/// <summary>Marked as a lookup table; its global query filter is applied to the cached rows.</summary>
 [LookupTable]
 public class Status
 {

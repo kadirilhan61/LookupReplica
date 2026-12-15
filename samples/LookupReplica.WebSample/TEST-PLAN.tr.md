@@ -13,7 +13,7 @@ testlerde yer alır.
 | **Countries** | Her ülke için **Name in database** ve **Name in cache** yan yana, ayrıca bir **Sync** etiketi. Satır içinde Rename, Rename outside EF ve Delete butonları var. |
 | **What just happened** | Son işlemin adım adım açıklaması: veritabanına ne gitti, cache ne yaptı. |
 | **Run a query** | Her buton uygulamada bir EF Core sorgusu çalıştırır. Yanındaki etiket sorgunun nereden yanıtlanması gerektiğini söyler. |
-| **Other lookup tables** | Region, Currency ve Status tabloları, satır bazında senkron durumuyla. |
+| **Other lookup tables** | Region, Currency ve Status tabloları, satır bazında senkron durumuyla. Status'ün query filter'ı vardır; sorgusu yalnızca `Active` satırını döndürür ama cache tüm tabloyu tutar. |
 | **Activity** | Yaptığınız işlemler, en yenisi üstte, her birinde LookupReplica'nın yaptıkları. |
 | **LookupReplica log since start** | Açılır bölüm: uygulama başladığından beri yazılan tüm LookupReplica satırları. |
 
@@ -57,7 +57,7 @@ Başlangıç verisi:
 | Country | TR Türkiye, FR France, JP Japan, DE Germany | lookup |
 | Region | Europe, Asia, Americas | lookup |
 | Currency | TRY, EUR, JPY | lookup (fluent API ile işaretli) |
-| Status | Active, Archived | lookup olarak işaretli ama query filter'ı var, cache'lenmez |
+| Status | Active, Archived | lookup; global query filter'ı var, cache'te tüm satırlar tutulur |
 | Order | 2 sipariş | normal tablo |
 
 ---
@@ -68,9 +68,8 @@ Sayfayı açın ve üstteki kartlara bakın.
 
 Beklenen:
 
-- Country, Region ve Currency kartlarında 🟩 **In sync** etiketi. Veritabanı ve cache'teki satır sayıları aynı (4/4, 3/3, 3/3).
-- Status kartında **Not cached** etiketi ve "has a global query filter" açıklaması.
-- **LookupReplica log since start** bölümü açıldığında Country, Currency ve Region için 🟪 **Cache reload** satırları görünür.
+- Country, Region, Currency ve Status kartlarında 🟩 **In sync** etiketi. Veritabanı ve cache'teki satır sayıları aynı (4/4, 3/3, 3/3, 2/2).
+- **LookupReplica log since start** bölümü açıldığında Country, Currency, Region ve Status için 🟪 **Cache reload** satırları görünür.
 
 ## TC-02: Liste ve arama sorguları cache'ten yanıtlanır
 
@@ -90,15 +89,17 @@ Beklenen: kırmızı kutuda "No country with code XX" (HTTP 404) yazar. Altında
 
 1. Bölge olarak `Europe`'u seçip **Countries in a region (navigation)**'a basın.
 2. **Orders (not a lookup table)**'a basın.
-3. **Statuses (query filter)**'a basın.
 
-Beklenen, her birinde 🟨 **Database** etiketi ve yanında nedeni:
+Beklenen, her ikisinde de 🟨 **Database** etiketi ve yanında nedeni:
 
 | Sorgu | Neden |
 |---|---|
 | Countries in a region | `navigation Country.Region is not loaded in the cache` |
 | Orders | `Order is not a lookup table` |
-| Statuses | `Status is not cached: ...global query filter...` (sonuçta yalnızca `Active` gelir) |
+
+3. **Statuses (query filter)**'a basın.
+
+Beklenen: yalnızca `Active` satırı gelir ve 🟩 **Cache** etiketi görünür; query filter cache'teki satırlara context değerleriyle uygulanır.
 
 ## TC-05: Ekleme, cache'i hemen günceller
 
@@ -161,7 +162,7 @@ Beklenen:
 
 Beklenen:
 
-- Country, Currency ve Region için 🟪 **Cache reload** satırları; Status için "not cached" notu.
+- Country, Currency, Region ve Status için 🟪 **Cache reload** satırları.
 - JP satırında iki isim de `Nippon`, etiket 🟩 **In sync**; Country kartı yine 🟩 **In sync**.
 
 Kodda karşılığı: `LookupTableLoader.ReloadAsync(...)` veya `LoadAllAsync<TContext>()`.

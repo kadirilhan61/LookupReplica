@@ -279,8 +279,8 @@ public sealed class RedisTests(RedisFixture fixture) : IClassFixture<RedisFixtur
             first.Loader.LoadAllAsync<TestDbContext>(Ct),
             second.Loader.LoadAllAsync<TestDbContext>(Ct));
 
-        // Three cacheable tables, each loaded with a count query and a rows query, by one instance in total.
-        Assert.Equal(6, first.Commands.Count + second.Commands.Count);
+        // Four cacheable tables, each loaded with a count query and a rows query, by one instance in total.
+        Assert.Equal(8, first.Commands.Count + second.Commands.Count);
 
         first.Commands.Clear();
         second.Commands.Clear();

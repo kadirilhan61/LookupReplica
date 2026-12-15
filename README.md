@@ -63,6 +63,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
   canceled after its commit still reloads the cache.
 - **One cache per database.** Each database, for example each tenant's, has its own cached
   snapshots. A change reloads the database it was saved to, never another tenant's cache.
+- **Global query filters.** Filtered lookup tables are cached with all their rows; EF Core's query
+  filter, with the current context's values, is applied to the cached rows.
 - **Loaded at startup.** Tables are read once while the host starts.
 - **Guard rails.** A table with more rows than `MaxRowCount` is not cached. A table that fails to load
   falls back to the database.
@@ -198,7 +200,9 @@ and cannot be overridden; the query compiler is the one place every query passes
 | `Where`, `Select`, `OrderBy`, `First(OrDefault)`, `Single(OrDefault)`, `Any`, `All`, `Count`, `Sum`, `Min`, `Max`, `Skip`, `Take`, `Distinct`, `GroupBy`... | cache |
 | Async versions (`ToListAsync`, `FirstOrDefaultAsync`, `CountAsync`, `AsAsyncEnumerable`...) | cache |
 | Joins and subqueries between lookup tables | cache |
-| `AsNoTracking`, `TagWith`, `IgnoreQueryFilters` | cache (they do not change the result) |
+| `AsNoTracking`, `TagWith` | cache (they do not change the result) |
+| Global query filters | cache (applied to cached rows with the current context's values) |
+| `IgnoreQueryFilters` | cache (returns the rows the filter would hide) |
 | A tracking query that returns scalars or projections without entities | cache |
 | A tracking query that returns entities, `AsTracking()` | database |
 | Navigation properties (`c.Region.Name`), `Include` | database |
@@ -287,7 +291,9 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
   of its connection string. Load a tenant with `LoadAllAsync(tenantDb)`; `SaveChanges` reloads the
   tenant that saved. Queries on a tenant whose tables are not loaded yet go to the database, and
   periodic refresh reloads the context's default database.
-- **Entities with a global query filter are not cached yet.** Their queries go to the database.
+- **Global query filters are evaluated in memory with the current context's values.** A filter that
+  needs the database (navigation properties, `EF.Functions`, subqueries) sends the query to the
+  database. `IgnoreQueryFilters()` and, on EF Core 10, ignoring named filters by key are supported.
 - **Mark the root of an inheritance hierarchy.** Queries on derived types are answered from the root's rows.
 
 ## Compatibility
@@ -308,7 +314,7 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - [x] Distributed lock so that only one instance loads a table from the database
 - [x] Periodic refresh for changes made outside EF Core
 - [x] A cache per tenant database
-- [ ] Global query filters
+- [x] Global query filters
 - [ ] Optional cloning of returned entities
 - [ ] Metrics and OpenTelemetry
 - [ ] Compiled expression cache for faster in-memory queries
