@@ -40,12 +40,14 @@ public sealed class TestHost : IAsyncDisposable
     /// <param name="tracking">The context's default tracking: NoTracking, as recommended for LookupReplica.</param>
     /// <param name="connectionString">An existing shared SQLite connection string; when omitted a new seeded database is created.</param>
     /// <param name="configureBuilder">Configures the builder returned by AddLookupReplica, for example to register Redis.</param>
+    /// <param name="extraInterceptor">An additional command interceptor, for example to slow database reads in a test.</param>
     public static async Task<TestHost> CreateAsync(
         Action<LookupReplicaOptions>? configure = null,
         bool load = true,
         QueryTrackingBehavior tracking = QueryTrackingBehavior.NoTracking,
         string? connectionString = null,
-        Action<LookupReplicaBuilder>? configureBuilder = null)
+        Action<LookupReplicaBuilder>? configureBuilder = null,
+        DbCommandInterceptor? extraInterceptor = null)
     {
         var seedDatabase = connectionString is null;
         connectionString ??= $"Data Source=file:lookupreplica-{Guid.NewGuid():N}?mode=memory&cache=shared";
@@ -73,11 +75,19 @@ public sealed class TestHost : IAsyncDisposable
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<CommandRecorder>();
-        services.AddDbContext<TestDbContext>((sp, options) => options
-            .UseSqlite(connectionString)
-            .UseQueryTrackingBehavior(tracking)
-            .UseLookupReplica()
-            .AddInterceptors(sp.GetRequiredService<CommandRecorder>()));
+        services.AddDbContext<TestDbContext>((sp, options) =>
+        {
+            options
+                .UseSqlite(connectionString)
+                .UseQueryTrackingBehavior(tracking)
+                .UseLookupReplica()
+                .AddInterceptors(sp.GetRequiredService<CommandRecorder>());
+
+            if (extraInterceptor is not null)
+            {
+                options.AddInterceptors(extraInterceptor);
+            }
+        });
         var lookupBuilder = services.AddLookupReplica<TestDbContext>(configure);
         configureBuilder?.Invoke(lookupBuilder);
 

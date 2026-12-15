@@ -19,6 +19,9 @@ public sealed class LookupTableLoader
         typeof(LookupTableLoader).GetMethod(nameof(LoadRowsAsync), BindingFlags.NonPublic | BindingFlags.Static)!;
 
     private static readonly ConcurrentDictionary<Type, RowLoader> RowLoaders = new();
+    private static readonly TimeSpan LoadLockLease = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LoadLockWait = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan LoadLockPollInterval = TimeSpan.FromMilliseconds(50);
 
     private readonly ConcurrentDictionary<string, KeyState> _keys = new(StringComparer.Ordinal);
     private long _sequence;
@@ -58,7 +61,7 @@ public sealed class LookupTableLoader
     /// <param name="cancellationToken">Cancels the load.</param>
     /// <returns>A task that completes when every table was loaded or skipped.</returns>
     public Task LoadAllAsync(Type contextType, CancellationToken cancellationToken = default)
-        => LoadAsync(contextType, filter: null, _options.ThrowOnLoadFailure, sync: false, cancellationToken);
+        => LoadAsync(contextType, filter: null, _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: true, cancellationToken);
 
     /// <summary>Reloads the given lookup tables of <paramref name="contextType"/>.</summary>
     /// <param name="contextType">The context type, as registered with <c>AddDbContext</c>.</param>
@@ -69,7 +72,7 @@ public sealed class LookupTableLoader
     {
         ArgumentNullException.ThrowIfNull(entityTypes);
         var wanted = entityTypes.ToHashSet();
-        return LoadAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: false, cancellationToken);
+        return LoadAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: false, skipIfLoadedByOther: false, cancellationToken);
     }
 
     /// <summary>Reloads the given lookup tables of <paramref name="contextType"/>.</summary>
@@ -79,7 +82,7 @@ public sealed class LookupTableLoader
     {
         ArgumentNullException.ThrowIfNull(entityTypes);
         var wanted = entityTypes.ToHashSet();
-        LoadAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: true, default)
+        LoadAsync(contextType, table => wanted.Contains(table.ClrType), _options.ThrowOnLoadFailure, sync: true, skipIfLoadedByOther: false, default)
             .GetAwaiter().GetResult();
     }
 
@@ -89,14 +92,14 @@ public sealed class LookupTableLoader
     /// reloaded is dropped from the cache.
     /// </summary>
     internal Task ReloadChangedAsync(Type contextType, IReadOnlyCollection<string> tableNames)
-        => SafelyAsync(() => LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: false, CancellationToken.None), contextType);
+        => SafelyAsync(() => LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: false, skipIfLoadedByOther: false, CancellationToken.None), contextType);
 
     /// <summary>Reloads tables after a change. Never throws: a table that cannot be reloaded is dropped from the cache.</summary>
     internal void ReloadChanged(Type contextType, IReadOnlyCollection<string> tableNames)
     {
         try
         {
-            LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: true, default)
+            LoadAsync(contextType, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: true, skipIfLoadedByOther: false, default)
                 .GetAwaiter().GetResult();
         }
         catch (Exception exception)
@@ -122,6 +125,7 @@ public sealed class LookupTableLoader
         Func<LookupTableInfo, bool>? filter,
         bool throwOnFailure,
         bool sync,
+        bool skipIfLoadedByOther,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(contextType);
@@ -140,7 +144,7 @@ public sealed class LookupTableLoader
             {
                 if (filter is null || filter(table))
                 {
-                    await LoadTableAsync(context, table, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
+                    await LoadTableAsync(context, table, throwOnFailure, sync, skipIfLoadedByOther, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -162,6 +166,7 @@ public sealed class LookupTableLoader
         LookupTableInfo table,
         bool throwOnFailure,
         bool sync,
+        bool skipIfLoadedByOther,
         CancellationToken cancellationToken)
     {
         var name = table.EntityType.DisplayName();
@@ -173,6 +178,57 @@ public sealed class LookupTableLoader
 
         var key = LookupCacheKeys.For(_options.KeyPrefix, context.GetType(), table.EntityType.Name);
 
+        if (sync)
+        {
+            IDisposable? lease = null;
+            var waited = false;
+            if (_cache is ILookupLoadLockProvider lockProvider)
+            {
+                (lease, waited) = AcquireLoadLock(lockProvider, key, name);
+            }
+
+            using (lease)
+            {
+                if (waited && skipIfLoadedByOther)
+                {
+                    SkipLoad(key, name);
+                    return;
+                }
+
+                await LoadTableCoreAsync(context, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        IAsyncDisposable? asyncLease = null;
+        var asyncWaited = false;
+        if (_cache is ILookupLoadLockProvider asyncLockProvider)
+        {
+            (asyncLease, asyncWaited) = await AcquireLoadLockAsync(asyncLockProvider, key, name, cancellationToken).ConfigureAwait(false);
+        }
+
+        await using (asyncLease)
+        {
+            if (asyncWaited && skipIfLoadedByOther)
+            {
+                await SkipLoadAsync(key, name, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            await LoadTableCoreAsync(context, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task LoadTableCoreAsync(
+        DbContext context,
+        LookupTableInfo table,
+        string key,
+        string name,
+        bool throwOnFailure,
+        bool sync,
+        CancellationToken cancellationToken)
+    {
         // A load that starts later reads newer rows, so only it may replace what an earlier load stored.
         var generation = Interlocked.Increment(ref _sequence);
         try
@@ -209,6 +265,101 @@ public sealed class LookupTableLoader
             }
 
             _logger.LogError(exception, "Could not load lookup table {Table}; its queries go to the database.", name);
+        }
+    }
+
+    private (IDisposable? Lease, bool Waited) AcquireLoadLock(ILookupLoadLockProvider provider, string key, string tableName)
+    {
+        var deadline = DateTime.UtcNow + LoadLockWait;
+        var waited = false;
+        while (true)
+        {
+            IDisposable? lease;
+            try
+            {
+                lease = provider.TryAcquireLoadLock(key, LoadLockLease);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                _logger.LogWarning(exception, "Could not acquire the load lock for lookup table {Table}; loading without a lock.", tableName);
+                return (null, false);
+            }
+
+            if (lease is not null)
+            {
+                return (lease, waited);
+            }
+
+            waited = true;
+            if (DateTime.UtcNow >= deadline)
+            {
+                _logger.LogWarning("Timed out waiting for the load lock of lookup table {Table}.", tableName);
+                return (null, true);
+            }
+
+            Thread.Sleep(LoadLockPollInterval);
+        }
+    }
+
+    private async Task<(IAsyncDisposable? Lease, bool Waited)> AcquireLoadLockAsync(
+        ILookupLoadLockProvider provider,
+        string key,
+        string tableName,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + LoadLockWait;
+        var waited = false;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            IAsyncDisposable? lease;
+            try
+            {
+                lease = await provider.TryAcquireLoadLockAsync(key, LoadLockLease, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                _logger.LogWarning(exception, "Could not acquire the load lock for lookup table {Table}; loading without a lock.", tableName);
+                return (null, false);
+            }
+
+            if (lease is not null)
+            {
+                return (lease, waited);
+            }
+
+            waited = true;
+            if (DateTime.UtcNow >= deadline)
+            {
+                _logger.LogWarning("Timed out waiting for the load lock of lookup table {Table}.", tableName);
+                return (null, true);
+            }
+
+            await Task.Delay(LoadLockPollInterval, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void SkipLoad(string key, string name)
+    {
+        if (_cache.Get(key) is not null)
+        {
+            _logger.LogDebug("Lookup table {Table} was loaded by another instance.", name);
+        }
+        else
+        {
+            _logger.LogWarning("Lookup table {Table} was not cached by the instance that loaded it; its queries go to the database.", name);
+        }
+    }
+
+    private async Task SkipLoadAsync(string key, string name, CancellationToken cancellationToken)
+    {
+        if (await _cache.GetAsync(key, cancellationToken).ConfigureAwait(false) is not null)
+        {
+            _logger.LogDebug("Lookup table {Table} was loaded by another instance.", name);
+        }
+        else
+        {
+            _logger.LogWarning("Lookup table {Table} was not cached by the instance that loaded it; its queries go to the database.", name);
         }
     }
 

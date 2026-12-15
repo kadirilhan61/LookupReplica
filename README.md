@@ -266,6 +266,8 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
   query reloads the snapshot from Redis.
 - A different `KeyPrefix` isolates both the keys and the pub/sub channel, so several applications can
   share one Redis server.
+- When several instances load the same table at startup, a Redis lock (`{key}:load-lock`) lets one
+  instance read the rows from the database while the others wait for the snapshot.
 
 ## Things to know
 
@@ -296,7 +298,7 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - [x] Query interception through the EF Core query compiler, sync and async
 - [x] Sync with `SaveChanges`, transactions, `ExecuteUpdate` and `ExecuteDelete`
 - [x] `LookupReplica.StackExchangeRedis`: `Distributed` and `Hybrid` modes, pub/sub invalidation
-- [ ] Distributed lock so that only one instance loads a table from the database
+- [x] Distributed lock so that only one instance loads a table from the database
 - [ ] Periodic refresh for changes made outside EF Core
 - [ ] A cache per tenant database
 - [ ] Global query filters

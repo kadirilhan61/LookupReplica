@@ -27,3 +27,4 @@ All notable changes to this project are documented here. The format follows
 - `UseStackExchangeRedis(...)` registration for a configuration string, `ConfigurationOptions` or an existing `IConnectionMultiplexer`.
 - Pub/sub invalidation for `Hybrid` mode on the `{KeyPrefix}:invalidation` channel.
 - Redis-backed tests, skipped automatically when no Redis server is reachable.
+- `ILookupLoadLockProvider` and a Redis implementation: when several instances load tables at startup, only one reads each table from the database and the others wait for its snapshot.

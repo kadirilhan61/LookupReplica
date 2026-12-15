@@ -11,7 +11,7 @@ namespace LookupReplica;
 /// read goes to Redis; in <see cref="LookupCacheMode.Hybrid"/> mode an in-memory copy is kept per
 /// instance and invalidated over Redis pub/sub when the shared copy changes.
 /// </summary>
-public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider, IDisposable
+public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider, ILookupLoadLockProvider, IDisposable
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -19,6 +19,9 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         PropertyNameCaseInsensitive = true,
         ReferenceHandler = ReferenceHandler.IgnoreCycles,
     };
+
+    private const string ReleaseLoadLockScript =
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
     private readonly IConnectionMultiplexer _connection;
     private readonly IDatabase _database;
@@ -206,6 +209,37 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
     }
 
     /// <inheritdoc />
+    public IDisposable? TryAcquireLoadLock(string key, TimeSpan lease)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ValidateLoadLockLease(lease);
+        ThrowIfDisposed();
+
+        var lockKey = LoadLockKey(key);
+        var token = Guid.NewGuid().ToString("N");
+        return _database.StringSet(lockKey, token, lease, When.NotExists)
+            ? new RedisLoadLock(this, lockKey, token)
+            : null;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IAsyncDisposable?> TryAcquireLoadLockAsync(
+        string key,
+        TimeSpan lease,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ValidateLoadLockLease(lease);
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+
+        var lockKey = LoadLockKey(key);
+        var token = Guid.NewGuid().ToString("N");
+        var acquired = await _database.StringSetAsync(lockKey, token, lease, When.NotExists).ConfigureAwait(false);
+        return acquired ? new RedisLoadLock(this, lockKey, token) : null;
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
         lock (_gate)
@@ -333,6 +367,40 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         _local.Clear();
     }
 
+    private static string LoadLockKey(string key) => $"{key}:load-lock";
+
+    private static void ValidateLoadLockLease(TimeSpan lease)
+    {
+        if (lease <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lease), lease, "The lock lease must be greater than zero.");
+        }
+    }
+
+    private void ReleaseLoadLock(string lockKey, string token)
+    {
+        try
+        {
+            _database.ScriptEvaluate(ReleaseLoadLockScript, [lockKey], [token]);
+        }
+        catch (Exception exception) when (exception is RedisException or TimeoutException or ObjectDisposedException)
+        {
+            _logger?.LogDebug(exception, "Could not release the load lock {LockKey} in Redis.", lockKey);
+        }
+    }
+
+    private async Task ReleaseLoadLockAsync(string lockKey, string token)
+    {
+        try
+        {
+            await _database.ScriptEvaluateAsync(ReleaseLoadLockScript, [lockKey], [token]).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is RedisException or TimeoutException or ObjectDisposedException)
+        {
+            _logger?.LogDebug(exception, "Could not release the load lock {LockKey} in Redis.", lockKey);
+        }
+    }
+
     private void ThrowIfDisposed()
     {
         lock (_gate)
@@ -343,6 +411,28 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
 
     private static bool IsRedisUnavailable(Exception exception)
         => exception is RedisException or TimeoutException;
+
+    private sealed class RedisLoadLock(StackExchangeRedisLookupCacheProvider provider, string lockKey, string token)
+        : IDisposable, IAsyncDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                provider.ReleaseLoadLock(lockKey, token);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                await provider.ReleaseLoadLockAsync(lockKey, token).ConfigureAwait(false);
+            }
+        }
+    }
 
     private sealed class SnapshotPayload
     {

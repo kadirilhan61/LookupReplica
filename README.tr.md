@@ -266,6 +266,8 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
   sonraki sorgu snapshot'ı Redis'ten yeniden okur.
 - Farklı bir `KeyPrefix` hem anahtarları hem pub/sub kanalını izole eder; böylece birden fazla
   uygulama aynı Redis sunucusunu paylaşabilir.
+- Birden fazla instance aynı tabloyu startup'ta yüklerken Redis kilidi (`{key}:load-lock`) yalnızca bir
+  instance'ın satırları veritabanından okumasına izin verir; diğerleri snapshot'ı bekler.
 
 ## Bilinmesi gerekenler
 
@@ -296,7 +298,7 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - [x] EF Core query compiler üzerinden sorgu yakalama, senkron ve asenkron
 - [x] `SaveChanges`, transaction, `ExecuteUpdate` ve `ExecuteDelete` ile senkronizasyon
 - [x] `LookupReplica.StackExchangeRedis`: `Distributed` ve `Hybrid` modlar, pub/sub ile geçersiz kılma
-- [ ] Bir tabloyu veritabanından yalnızca bir örneğin yüklemesi için distributed lock
+- [x] Bir tabloyu veritabanından yalnızca bir örneğin yüklemesi için distributed lock
 - [ ] EF Core dışı değişiklikler için periyodik yenileme
 - [ ] Tenant veritabanı başına cache
 - [ ] Global query filter desteği

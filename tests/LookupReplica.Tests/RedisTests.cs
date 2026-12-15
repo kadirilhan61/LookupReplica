@@ -1,4 +1,6 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 
@@ -234,5 +236,118 @@ public sealed class RedisTests(RedisFixture fixture) : IClassFixture<RedisFixtur
         }
 
         Assert.True(cacheMissed, "The reader should have dropped its local copy and fallen back to the database.");
+    }
+
+    [Fact]
+    public async Task The_redis_load_lock_is_exclusive_and_released_on_dispose()
+    {
+        var connection = Connection;
+        var prefix = NewPrefix();
+        using var provider = new StackExchangeRedisLookupCacheProvider(
+            connection,
+            new LookupReplicaOptions { Mode = LookupCacheMode.Distributed, KeyPrefix = prefix });
+
+        var first = await provider.TryAcquireLoadLockAsync(prefix + ":table", TimeSpan.FromSeconds(5), Ct);
+        Assert.NotNull(first);
+        Assert.Null(await provider.TryAcquireLoadLockAsync(prefix + ":table", TimeSpan.FromSeconds(5), Ct));
+
+        await first.DisposeAsync();
+
+        using var second = provider.TryAcquireLoadLock(prefix + ":table", TimeSpan.FromSeconds(5));
+        Assert.NotNull(second);
+    }
+
+    [Fact]
+    public async Task Concurrent_instances_load_each_table_once_and_share_the_snapshot()
+    {
+        var connection = Connection;
+        var prefix = NewPrefix();
+        var slow = new SlowLoadInterceptor(TimeSpan.FromMilliseconds(120));
+        await using var first = await TestHost.CreateAsync(
+            o => { o.Mode = LookupCacheMode.Hybrid; o.KeyPrefix = prefix; },
+            load: false,
+            configureBuilder: b => b.UseStackExchangeRedis(connection),
+            extraInterceptor: slow);
+        await using var second = await TestHost.CreateAsync(
+            o => { o.Mode = LookupCacheMode.Hybrid; o.KeyPrefix = prefix; },
+            load: false,
+            connectionString: first.ConnectionString,
+            configureBuilder: b => b.UseStackExchangeRedis(connection),
+            extraInterceptor: slow);
+
+        await Task.WhenAll(
+            first.Loader.LoadAllAsync<TestDbContext>(Ct),
+            second.Loader.LoadAllAsync<TestDbContext>(Ct));
+
+        // Three cacheable tables, each loaded with a count query and a rows query, by one instance in total.
+        Assert.Equal(6, first.Commands.Count + second.Commands.Count);
+
+        first.Commands.Clear();
+        second.Commands.Clear();
+
+        Assert.Equal(3, first.NewContext().Countries.Count());
+        Assert.Equal(3, second.NewContext().Countries.Count());
+        Assert.Equal(0, first.Commands.Count);
+        Assert.Equal(0, second.Commands.Count);
+    }
+
+    private sealed class SlowLoadInterceptor(TimeSpan delay) : DbCommandInterceptor
+    {
+        public override InterceptionResult<DbDataReader> ReaderExecuting(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result)
+        {
+            if (IsLoad(command))
+            {
+                Thread.Sleep(delay);
+            }
+
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsLoad(command))
+            {
+                await Task.Delay(delay, cancellationToken);
+            }
+
+            return result;
+        }
+
+        public override InterceptionResult<object> ScalarExecuting(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<object> result)
+        {
+            if (IsLoad(command))
+            {
+                Thread.Sleep(delay);
+            }
+
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<object>> ScalarExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<object> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsLoad(command))
+            {
+                await Task.Delay(delay, cancellationToken);
+            }
+
+            return result;
+        }
+
+        private static bool IsLoad(DbCommand command)
+            => command.CommandText.Contains("LookupReplica:Load", StringComparison.Ordinal);
     }
 }

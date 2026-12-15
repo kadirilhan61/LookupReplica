@@ -1,8 +1,8 @@
 # LookupReplica
 
 **Free, open-source caching for EF Core lookup tables.** Replicate countries, currencies, statuses and
-other reference data into memory, and answer your existing LINQ queries on them without a database
-round trip. MIT licensed, for .NET 8, 9 and 10 with EF Core 8, 9 and 10.
+other reference data into memory or Redis, and answer your existing LINQ queries on them without a
+database round trip. MIT licensed, for .NET 8, 9 and 10 with EF Core 8, 9 and 10.
 
 ```csharp
 // Your existing EF Core query. With LookupReplica it runs in memory: no SQL, no round trip.
@@ -31,7 +31,7 @@ builder.Services.AddLookupReplica<AppDbContext>();
 
 ## Learn more
 
-Documentation, samples and the roadmap (Redis distributed and hybrid modes) are on GitHub:
+Documentation, samples, Redis distributed/hybrid cache modes and the roadmap are on GitHub:
 **https://github.com/kadirilhan61/LookupReplica**
 
 LookupReplica is open source. If it helps you, a ⭐ on GitHub helps others find it. Issues and pull
