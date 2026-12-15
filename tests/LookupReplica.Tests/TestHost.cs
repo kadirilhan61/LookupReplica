@@ -35,15 +35,21 @@ public sealed class TestHost : IAsyncDisposable
 
     public LookupTableLoader Loader => _services.GetRequiredService<LookupTableLoader>();
 
-    public static async Task<TestHost> CreateAsync(Action<LookupReplicaOptions>? configure = null, bool load = true)
+    public static async Task<TestHost> CreateAsync(
+        Action<LookupReplicaOptions>? configure = null,
+        bool load = true,
+        string? connectionString = null,
+        Action<LookupReplicaBuilder>? configureBuilder = null)
     {
-        var connectionString = $"Data Source=file:lookupreplica-{Guid.NewGuid():N}?mode=memory&cache=shared";
+        var seedDatabase = connectionString is null;
+        connectionString ??= $"Data Source=file:lookupreplica-{Guid.NewGuid():N}?mode=memory&cache=shared";
         var keepAlive = new SqliteConnection(connectionString);
         await keepAlive.OpenAsync(Ct);
 
-        // Seed through a plain context so that seeding does not fill the cache.
-        await using (var seed = new TestDbContext(new DbContextOptionsBuilder<TestDbContext>().UseSqlite(connectionString).Options))
+        if (seedDatabase)
         {
+            // Seed through a plain context so that seeding does not fill the cache.
+            await using var seed = new TestDbContext(new DbContextOptionsBuilder<TestDbContext>().UseSqlite(connectionString).Options);
             await seed.Database.EnsureCreatedAsync(Ct);
             seed.Regions.AddRange(new Region { Id = 1, Name = "Europe" }, new Region { Id = 2, Name = "Asia" });
             seed.Countries.AddRange(
@@ -65,7 +71,8 @@ public sealed class TestHost : IAsyncDisposable
             .UseSqlite(connectionString)
             .UseLookupReplica()
             .AddInterceptors(sp.GetRequiredService<CommandRecorder>()));
-        services.AddLookupReplica<TestDbContext>(configure);
+        var lookupBuilder = services.AddLookupReplica<TestDbContext>(configure);
+        configureBuilder?.Invoke(lookupBuilder);
 
         var host = new TestHost(keepAlive, services.BuildServiceProvider(validateScopes: true), connectionString);
         if (load)

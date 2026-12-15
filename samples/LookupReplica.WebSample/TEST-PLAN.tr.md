@@ -1,8 +1,9 @@
 # LookupReplica web örneği: manuel test planı
 
 Bu plan **InMemory** cache modunu test eder. Veritabanı olarak EF Core InMemory provider kullanılır,
-dolayısıyla kurulum gerekmez. Distributed/Hybrid (Redis) modu henüz geliştirilmedi. Redis adımları
-o modla birlikte eklenecek.
+dolayısıyla kurulum gerekmez. Distributed/Hybrid (Redis) modları `LookupReplica.StackExchangeRedis`
+paketiyle kullanılabilir; bu web örneği InMemory modunda çalışır, Redis adımları README ve otomatik
+testlerde yer alır.
 
 ## Ekranı tanıyın
 
@@ -268,10 +269,8 @@ curl -s http://localhost:5080/api/cache
 Her yanıt `{ "data": ..., "queries": [...] }` biçimindedir. `queries`, o istek sırasında yazılan
 LookupReplica satırlarıdır.
 
-## Redis (Distributed / Hybrid): henüz yok
+## Redis (Distributed / Hybrid): bu web örneğinde yok
 
-Bu modlar Faz 3'te `LookupReplica.StackExchangeRedis` paketiyle gelecek. Geldiğinde bu plana şu
-adımlar eklenecek: Redis'i Docker'da başlatma, `redis-cli` ile key'leri ve içeriklerini kontrol
-etme, iki uygulama örneği arasında pub/sub ile senkronizasyon.
-
-Bugün Mode'u `Distributed` veya `Hybrid` yaparsanız uygulama başlarken açık bir hata verir.
+Bu modlar `LookupReplica.StackExchangeRedis` paketiyle kullanılabilir. Bu web örneği Redis'e referans
+vermediği için yalnızca InMemory modunda çalışır ve Redis adımları bu planda yer almaz. Kurulum ve
+kullanım için README'deki "Redis (Distributed and Hybrid)" bölümüne bakın.

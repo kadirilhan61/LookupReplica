@@ -19,3 +19,7 @@ All notable changes to this project are documented here. The format follows
 - Console sample on the EF Core InMemory provider (`samples/LookupReplica.Sample`).
 - Web test page sample with a manual test plan (`samples/LookupReplica.WebSample`).
 - Support for .NET 8, 9, 10 and EF Core 8, 9, 10.
+- `LookupReplica.StackExchangeRedis` package: `Distributed` and `Hybrid` cache modes over StackExchange.Redis.
+- `UseStackExchangeRedis(...)` registration for a configuration string, `ConfigurationOptions` or an existing `IConnectionMultiplexer`.
+- Pub/sub invalidation for `Hybrid` mode on the `{KeyPrefix}:invalidation` channel.
+- Redis-backed tests, skipped automatically when no Redis server is reachable.

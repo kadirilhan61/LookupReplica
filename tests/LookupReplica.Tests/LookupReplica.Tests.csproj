@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LookupReplica.EntityFrameworkCore\LookupReplica.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\LookupReplica.StackExchangeRedis\LookupReplica.StackExchangeRedis.csproj" />
   </ItemGroup>
 
   <ItemGroup>

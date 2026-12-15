@@ -25,8 +25,8 @@ them next to your application and serves your existing EF Core queries from that
 var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 ```
 
-> **Status: early preview.** In-memory mode is complete and tested on EF Core 8, 9 and 10.
-> Redis (distributed and hybrid modes) is next. See the [roadmap](#roadmap). Feedback and
+> **Status: early preview.** In-memory, Distributed and Hybrid (Redis) modes are complete and
+> tested on EF Core 8, 9 and 10. See the [roadmap](#roadmap) for what is next. Feedback and
 > contributions are welcome.
 
 ## Features
@@ -41,7 +41,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 - **Loaded at startup.** Tables are read once while the host starts.
 - **Guard rails.** A table with more rows than `MaxRowCount` is not cached. A table that fails to load
   falls back to the database.
-- **Cache modes.** `InMemory` today; `Distributed` and `Hybrid` (Redis) on the roadmap.
+- **Cache modes.** `InMemory` in process, or `Distributed` and `Hybrid` backed by Redis through
+  `LookupReplica.StackExchangeRedis`.
 
 ## Installation
 
@@ -51,6 +52,12 @@ dotnet add package LookupReplica.EntityFrameworkCore --prerelease
 
 The `[LookupTable]` attribute lives in the dependency-free `LookupReplica.Core` package, so your
 domain project can reference it without referencing EF Core.
+
+For Redis modes, also install the StackExchange.Redis provider:
+
+```bash
+dotnet add package LookupReplica.StackExchangeRedis --prerelease
+```
 
 ## Quick start
 
@@ -188,11 +195,33 @@ await loader.ReloadAsync(typeof(AppDbContext), new[] { typeof(Country) });
 | Mode | Where the rows live | Status |
 |---|---|---|
 | `InMemory` | Each application instance's memory | ✅ available |
-| `Distributed` | Redis only, read on every query | 🚧 planned |
-| `Hybrid` | Redis as the shared copy plus an in-memory copy per instance, refreshed over Redis pub/sub | 🚧 planned |
+| `Distributed` | Redis only, read on every query | ✅ available |
+| `Hybrid` | Redis as the shared copy plus an in-memory copy per instance, refreshed over Redis pub/sub | ✅ available |
 
 Redis cannot run LINQ, so queries always run in memory. In `Distributed` mode the rows come from Redis
 on every query; in `Hybrid` mode they come from the local copy, and Redis keeps the instances in step.
+
+## Redis (Distributed and Hybrid)
+
+Register the Redis provider on the builder returned by `AddLookupReplica`:
+
+```csharp
+builder.Services.AddLookupReplica<AppDbContext>(options =>
+{
+    options.Mode = LookupCacheMode.Hybrid; // or LookupCacheMode.Distributed
+}).UseStackExchangeRedis("localhost:6379");
+```
+
+`UseStackExchangeRedis` accepts a configuration string, `ConfigurationOptions`, or an existing
+`IConnectionMultiplexer` that you manage. When LookupReplica creates the connection, it disposes it too.
+
+- Snapshots are stored in Redis under the same keys as the in-memory cache (`{KeyPrefix}:{context}:{entity}`),
+  serialized as JSON.
+- In `Hybrid` mode, each instance keeps a local copy and invalidates it over the
+  `{KeyPrefix}:invalidation` pub/sub channel when another instance saves or removes a table. The next
+  query reloads the snapshot from Redis.
+- A different `KeyPrefix` isolates both the keys and the pub/sub channel, so several applications can
+  share one Redis server.
 
 ## Things to know
 
@@ -219,7 +248,7 @@ on every query; in `Hybrid` mode they come from the local copy, and Redis keeps 
 - [x] Startup loading, `MaxRowCount`, fallback on load failure
 - [x] Query interception through the EF Core query compiler, sync and async
 - [x] Sync with `SaveChanges`, transactions, `ExecuteUpdate` and `ExecuteDelete`
-- [ ] `LookupReplica.StackExchangeRedis`: `Distributed` and `Hybrid` modes, pub/sub invalidation
+- [x] `LookupReplica.StackExchangeRedis`: `Distributed` and `Hybrid` modes, pub/sub invalidation
 - [ ] Distributed lock so that only one instance loads a table from the database
 - [ ] Periodic refresh for changes made outside EF Core
 - [ ] Global query filters

@@ -27,6 +27,15 @@ dotnet test
 The tests use in-memory SQLite and run against every target framework. A test checks two
 things: that the result is right, and whether the query reached the database (`host.Commands.Count`).
 
+Redis tests connect to `localhost:6379` by default, or to the address in the `LOOKUPREPLICA_REDIS`
+environment variable. They are skipped when no Redis server is reachable, so Redis is optional for
+local development:
+
+```bash
+docker run -d --rm -p 6379:6379 redis:7-alpine
+dotnet test
+```
+
 ## Project layout
 
 | Path | Contents |
@@ -35,6 +44,7 @@ things: that the result is right, and whether the query reached the database (`h
 | `src/LookupReplica.EntityFrameworkCore` | Model marking, query compiler decorator, loader, change synchronization. |
 | `src/LookupReplica.EntityFrameworkCore/Query` | Decides whether a query can run against the cache, and runs it. |
 | `src/LookupReplica.EntityFrameworkCore/Sync` | Reloads tables after `SaveChanges`, transactions and bulk updates. |
+| `src/LookupReplica.StackExchangeRedis` | Redis cache provider for `Distributed` and `Hybrid` modes with pub/sub invalidation. |
 | `tests/LookupReplica.Tests` | xUnit tests. |
 | `samples/LookupReplica.Sample` | Console walkthrough on the EF Core InMemory provider. |
 | `samples/LookupReplica.WebSample` | Web test page on the EF Core InMemory provider. |

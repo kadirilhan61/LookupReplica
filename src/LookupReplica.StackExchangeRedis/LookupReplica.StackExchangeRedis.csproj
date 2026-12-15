@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>LookupReplica</RootNamespace>
+    <PackageId>LookupReplica.StackExchangeRedis</PackageId>
+    <Description>StackExchange.Redis cache provider for LookupReplica: Distributed and Hybrid modes with pub/sub invalidation so every application instance stays in sync.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="StackExchange.Redis" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LookupReplica.Core\LookupReplica.Core.csproj" />
+    <ProjectReference Include="..\LookupReplica.EntityFrameworkCore\LookupReplica.EntityFrameworkCore.csproj" />
+  </ItemGroup>
+
+</Project>

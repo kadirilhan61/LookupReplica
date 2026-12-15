@@ -25,8 +25,8 @@ uygulamanın yanında tutar ve mevcut EF Core sorgularınızı bu kopyadan yanı
 var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 ```
 
-> **Durum: erken önizleme.** InMemory modu tamamlandı ve EF Core 8, 9 ve 10 üzerinde test edildi.
-> Sıradaki adım Redis (Distributed ve Hybrid modları). [Yol haritasına](#yol-haritası) bakın.
+> **Durum: erken önizleme.** InMemory, Distributed ve Hybrid (Redis) modları tamamlandı ve EF Core
+> 8, 9 ve 10 üzerinde test edildi. Sıradaki adımlar için [yol haritasına](#yol-haritası) bakın.
 > Geri bildirim ve katkılarınızı bekliyoruz.
 
 ## Özellikler
@@ -41,7 +41,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
 - **Startup'ta yükleme.** Tablolar host ayağa kalkarken bir kez okunur.
 - **Güvenlik sınırları.** `MaxRowCount`'tan fazla satırı olan tablo cache'lenmez. Yüklenemeyen tablo
   veritabanından okunmaya devam eder.
-- **Cache modları.** Şu an `InMemory` var. `Distributed` ve `Hybrid` (Redis) yol haritasında.
+- **Cache modları.** Process içinde `InMemory`, ya da `LookupReplica.StackExchangeRedis` ile
+  Redis üzerinde `Distributed` ve `Hybrid`.
 
 ## Kurulum
 
@@ -51,6 +52,12 @@ dotnet add package LookupReplica.EntityFrameworkCore --prerelease
 
 `[LookupTable]` attribute'u bağımlılığı olmayan `LookupReplica.Core` paketinde. Böylece domain
 projeniz EF Core'a referans vermeden bu attribute'u kullanabilir.
+
+Redis modları için StackExchange.Redis provider'ını da kurun:
+
+```bash
+dotnet add package LookupReplica.StackExchangeRedis --prerelease
+```
 
 ## Hızlı başlangıç
 
@@ -191,12 +198,34 @@ await loader.ReloadAsync(typeof(AppDbContext), new[] { typeof(Country) });
 | Mod | Satırlar nerede durur | Durum |
 |---|---|---|
 | `InMemory` | Her uygulama instance'ının belleğinde | ✅ hazır |
-| `Distributed` | Sadece Redis'te, her sorguda okunur | 🚧 planlandı |
-| `Hybrid` | Redis'te ortak kopya, her instance'ta da bellek içi kopya. Kopyalar Redis pub/sub ile güncellenir | 🚧 planlandı |
+| `Distributed` | Sadece Redis'te, her sorguda okunur | ✅ hazır |
+| `Hybrid` | Redis'te ortak kopya, her instance'ta da bellek içi kopya. Kopyalar Redis pub/sub ile güncellenir | ✅ hazır |
 
 Redis LINQ çalıştıramaz, bu yüzden sorgular her zaman bellekte çalışır. `Distributed` modunda
 satırlar her sorguda Redis'ten gelir. `Hybrid` modunda yerel kopyadan okunur, Redis de
 instance'ları birbiriyle senkron tutar.
+
+## Redis (Distributed ve Hybrid)
+
+Redis provider'ını `AddLookupReplica`'nın döndürdüğü builder'a kaydedin:
+
+```csharp
+builder.Services.AddLookupReplica<AppDbContext>(options =>
+{
+    options.Mode = LookupCacheMode.Hybrid; // ya da LookupCacheMode.Distributed
+}).UseStackExchangeRedis("localhost:6379");
+```
+
+`UseStackExchangeRedis` bir bağlantı dizesi, `ConfigurationOptions` ya da sizin yönettiğiniz mevcut
+bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluşturursa onu kendisi de dispose eder.
+
+- Snapshot'lar Redis'te bellekteki cache ile aynı anahtarlarda saklanır
+  (`{KeyPrefix}:{context}:{entity}`), JSON olarak serileştirilir.
+- `Hybrid` modunda her instance yerel bir kopya tutar; başka bir instance tabloyu kaydettiğinde ya
+  da kaldırdığında bu kopya `{KeyPrefix}:invalidation` pub/sub kanalıyla geçersiz kılınır. Bir
+  sonraki sorgu snapshot'ı Redis'ten yeniden okur.
+- Farklı bir `KeyPrefix` hem anahtarları hem pub/sub kanalını izole eder; böylece birden fazla
+  uygulama aynı Redis sunucusunu paylaşabilir.
 
 ## Bilinmesi gerekenler
 
@@ -225,7 +254,7 @@ instance'ları birbiriyle senkron tutar.
 - [x] Startup'ta yükleme, `MaxRowCount`, yükleme hatasında veritabanına dönüş
 - [x] EF Core query compiler üzerinden sorgu yakalama, senkron ve async
 - [x] `SaveChanges`, transaction, `ExecuteUpdate` ve `ExecuteDelete` ile senkronizasyon
-- [ ] `LookupReplica.StackExchangeRedis`: `Distributed` ve `Hybrid` modları, pub/sub ile invalidation
+- [x] `LookupReplica.StackExchangeRedis`: `Distributed` ve `Hybrid` modları, pub/sub ile invalidation
 - [ ] Bir tabloyu veritabanından sadece tek bir instance'ın yüklemesi için distributed lock
 - [ ] EF Core dışından yapılan değişiklikler için periyodik yenileme
 - [ ] Global query filter desteği
