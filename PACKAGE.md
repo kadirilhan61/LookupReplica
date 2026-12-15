@@ -30,6 +30,8 @@ builder.Services.AddLookupReplica<AppDbContext>();
 - One cache per database: each tenant database has its own cache entries.
 - Global query filters are applied to cached rows with the current context's values.
 - `CloneReturnedEntities` returns copies of cached entities so callers can change them safely.
+- Metrics and activities for queries, database fallbacks and table loads over the `LookupReplica`
+  meter and activity source, ready for OpenTelemetry.
 - Turn on Debug logging for `LookupReplica` to see where each query was answered.
 
 ## Learn more

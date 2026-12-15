@@ -68,6 +68,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
   query filter'ı cache'teki satırlara güncel context'in değerleriyle uygulanır.
 - **İsteğe bağlı kopyalama.** `CloneReturnedEntities` ayarını açarak dönen entity'lerin kopyasını
   alın; böylece bir sorgu sonucunu değiştirmek cache'i ya da başka sorguların sonucunu etkilemez.
+- **İzlenebilir.** Cache yanıtları, veritabanına dönüşler ve tablo yüklemeleri için OpenTelemetry'ye
+  hazır metrikler ve activity'ler.
 - **Startup'ta yüklenir.** Tablolar uygulama ayağa kalkarken bir kez okunur.
 - **Güvenlik önlemleri.** `MaxRowCount`'tan fazla satırı olan tablo cache'lenmez. Yüklenemeyen
   tablonun sorguları veritabanına gider.
@@ -177,6 +179,31 @@ yazar: `Answered from cache: Country` veya `Sent to database: <neden>`.
 ```json
 { "Logging": { "LogLevel": { "LookupReplica": "Debug" } } }
 ```
+
+## Metrikler ve OpenTelemetry
+
+LookupReplica, metriklerini `LookupReplica` meter'ına ve trace'lerini `LookupReplica` activity
+source'una, standart .NET `System.Diagnostics.Metrics` ve `ActivitySource` API'leriyle yazar.
+OpenTelemetry ile toplayın:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithMetrics(metrics => metrics.AddMeter(LookupReplicaDiagnostics.MeterName))
+    .WithTracing(tracing => tracing.AddSource(LookupReplicaDiagnostics.ActivitySourceName));
+```
+
+| Metrik | Tür | Etiketler | Açıklama |
+|---|---|---|---|
+| `lookupreplica.queries` | Counter | `lookupreplica.outcome` (`cache`/`database`), `lookupreplica.tables` | Lookup tablolarındaki sorgular |
+| `lookupreplica.query.fallbacks` | Counter | `lookupreplica.reason` | Veritabanına gönderilen sorgular ve nedeni |
+| `lookupreplica.cache.query.duration` | Histogram (sn) | `lookupreplica.outcome`, `lookupreplica.tables` | Cache'teki satırlardan yanıtlama süresi |
+| `lookupreplica.table.loads` | Counter | `lookupreplica.table`, `lookupreplica.outcome` | Tablo yüklemeleri (`loaded`, `too_large`, `skipped`, `failed`, `canceled`, `loaded_by_other`, `missing_after_load`) |
+| `lookupreplica.table.load.duration` | Histogram (sn) | `lookupreplica.table`, `lookupreplica.outcome` | Tablo yükleme süresi |
+| `lookupreplica.table.rows` | Histogram | `lookupreplica.table` | Tablo yüklenirken okunan satır sayısı |
+
+Activity'ler: `lookupreplica.query` (`lookupreplica.outcome`, `lookupreplica.tables` ve veritabanına
+düşünce `lookupreplica.reason` etiketleri) ve `lookupreplica.load` (`lookupreplica.table`,
+`lookupreplica.outcome` ve yüklendiğinde `lookupreplica.rows` etiketleri).
 
 ## Nasıl çalışır
 
@@ -323,7 +350,7 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - [x] Tenant veritabanı başına cache
 - [x] Global query filter desteği
 - [x] Dönen entity'leri isteğe bağlı kopyalama
-- [ ] Metrikler ve OpenTelemetry
+- [x] Metrikler ve OpenTelemetry
 - [ ] Daha hızlı bellek içi sorgular için derlenmiş expression cache'i
 
 Bunlardan birini daha erken mi istiyorsunuz? Bir issue açın ya da mevcut olana 👍 ile oy verin.

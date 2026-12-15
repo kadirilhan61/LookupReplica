@@ -67,6 +67,8 @@ var turkiye = await db.Countries.FirstOrDefaultAsync(c => c.Code == "TR");
   filter, with the current context's values, is applied to the cached rows.
 - **Optional cloning.** Set `CloneReturnedEntities` to return copies of cached entities, so changing
   a query result never changes the cache or another query's result.
+- **Observable.** Metrics and activities for cache hits, database fallbacks and table loads, ready for
+  OpenTelemetry.
 - **Loaded at startup.** Tables are read once while the host starts.
 - **Guard rails.** A table with more rows than `MaxRowCount` is not cached. A table that fails to load
   falls back to the database.
@@ -176,6 +178,31 @@ one line: `Answered from cache: Country` or `Sent to database: <reason>`.
 ```json
 { "Logging": { "LogLevel": { "LookupReplica": "Debug" } } }
 ```
+
+## Metrics and OpenTelemetry
+
+LookupReplica publishes metrics to the `LookupReplica` meter and traces to the `LookupReplica`
+activity source, using the standard .NET `System.Diagnostics.Metrics` and `ActivitySource` APIs.
+Collect them with OpenTelemetry:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithMetrics(metrics => metrics.AddMeter(LookupReplicaDiagnostics.MeterName))
+    .WithTracing(tracing => tracing.AddSource(LookupReplicaDiagnostics.ActivitySourceName));
+```
+
+| Metric | Type | Tags | Description |
+|---|---|---|---|
+| `lookupreplica.queries` | Counter | `lookupreplica.outcome` (`cache`/`database`), `lookupreplica.tables` | Queries on lookup tables |
+| `lookupreplica.query.fallbacks` | Counter | `lookupreplica.reason` | Queries sent to the database and why |
+| `lookupreplica.cache.query.duration` | Histogram (s) | `lookupreplica.outcome`, `lookupreplica.tables` | Time spent answering from cached rows |
+| `lookupreplica.table.loads` | Counter | `lookupreplica.table`, `lookupreplica.outcome` | Table loads (`loaded`, `too_large`, `skipped`, `failed`, `canceled`, `loaded_by_other`, `missing_after_load`) |
+| `lookupreplica.table.load.duration` | Histogram (s) | `lookupreplica.table`, `lookupreplica.outcome` | Time spent loading a table |
+| `lookupreplica.table.rows` | Histogram | `lookupreplica.table` | Rows read when a table was loaded |
+
+Activities: `lookupreplica.query` (tags `lookupreplica.outcome`, `lookupreplica.tables` and, for a
+fallback, `lookupreplica.reason`) and `lookupreplica.load` (tags `lookupreplica.table`,
+`lookupreplica.outcome` and `lookupreplica.rows` when loaded).
 
 ## How it works
 
@@ -321,7 +348,7 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - [x] A cache per tenant database
 - [x] Global query filters
 - [x] Optional cloning of returned entities
-- [ ] Metrics and OpenTelemetry
+- [x] Metrics and OpenTelemetry
 - [ ] Compiled expression cache for faster in-memory queries
 
 Want one of these sooner? Open an issue or vote on an existing one with 👍.

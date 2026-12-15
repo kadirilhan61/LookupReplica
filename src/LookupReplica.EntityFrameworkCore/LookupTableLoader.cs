@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Reflection;
 using LookupReplica.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -383,6 +384,8 @@ public sealed class LookupTableLoader
     {
         // A load that starts later reads newer rows, so only it may replace what an earlier load stored.
         var generation = Interlocked.Increment(ref _sequence);
+        using var activity = LookupReplicaTelemetry.StartTableLoad(name);
+        var stopwatch = Stopwatch.StartNew();
         try
         {
             var loadRows = RowLoaders.GetOrAdd(table.ClrType, CreateRowLoader);
@@ -394,6 +397,7 @@ public sealed class LookupTableLoader
                     name,
                     _options.MaxRowCount);
                 await StoreAsync(key, generation, snapshot: null, sync).ConfigureAwait(false);
+                RecordLoad(activity, name, "too_large", rows: null, stopwatch.Elapsed);
                 return;
             }
 
@@ -401,16 +405,20 @@ public sealed class LookupTableLoader
             if (await StoreAsync(key, generation, snapshot, sync).ConfigureAwait(false))
             {
                 _logger.LogDebug("Loaded {Count} rows of lookup table {Table}.", rows.Length, name);
+                RecordLoad(activity, name, "loaded", rows.Length, stopwatch.Elapsed);
             }
             else
             {
                 _logger.LogDebug("Skipped an older load of lookup table {Table}: a newer one is already cached.", name);
+                RecordLoad(activity, name, "skipped", rows: null, stopwatch.Elapsed);
             }
         }
         catch (Exception exception)
         {
             // A stale snapshot would serve wrong data; without one, queries go to the database.
             await StoreAsync(key, generation, snapshot: null, sync).ConfigureAwait(false);
+            var outcome = exception is OperationCanceledException ? "canceled" : "failed";
+            RecordLoad(activity, name, outcome, rows: null, stopwatch.Elapsed);
             if (throwOnFailure || exception is OperationCanceledException)
             {
                 throw;
@@ -418,6 +426,25 @@ public sealed class LookupTableLoader
 
             _logger.LogError(exception, "Could not load lookup table {Table}; its queries go to the database.", name);
         }
+    }
+
+    private static void RecordLoad(Activity? activity, string table, string outcome, int? rows, TimeSpan duration)
+    {
+        if (activity is not null)
+        {
+            activity.SetTag("lookupreplica.outcome", outcome);
+            if (rows is { } count)
+            {
+                activity.SetTag("lookupreplica.rows", count);
+            }
+
+            if (outcome is "failed" or "canceled")
+            {
+                activity.SetStatus(ActivityStatusCode.Error, outcome);
+            }
+        }
+
+        LookupReplicaTelemetry.RecordTableLoad(table, outcome, rows, duration);
     }
 
     private (IDisposable? Lease, bool Waited) AcquireLoadLock(ILookupLoadLockProvider provider, string key, string tableName)
@@ -496,10 +523,12 @@ public sealed class LookupTableLoader
         if (_cache.Get(key) is not null)
         {
             _logger.LogDebug("Lookup table {Table} was loaded by another instance.", name);
+            LookupReplicaTelemetry.RecordTableLoad(name, "loaded_by_other", rows: null, duration: null);
         }
         else
         {
             _logger.LogWarning("Lookup table {Table} was not cached by the instance that loaded it; its queries go to the database.", name);
+            LookupReplicaTelemetry.RecordTableLoad(name, "missing_after_load", rows: null, duration: null);
         }
     }
 
@@ -508,10 +537,12 @@ public sealed class LookupTableLoader
         if (await _cache.GetAsync(key, cancellationToken).ConfigureAwait(false) is not null)
         {
             _logger.LogDebug("Lookup table {Table} was loaded by another instance.", name);
+            LookupReplicaTelemetry.RecordTableLoad(name, "loaded_by_other", rows: null, duration: null);
         }
         else
         {
             _logger.LogWarning("Lookup table {Table} was not cached by the instance that loaded it; its queries go to the database.", name);
+            LookupReplicaTelemetry.RecordTableLoad(name, "missing_after_load", rows: null, duration: null);
         }
     }
 
