@@ -316,7 +316,12 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluşturursa onu kendisi de dispose eder.
 
 - Snapshot'lar Redis'te bellekteki cache ile aynı anahtarlarda saklanır
-  (`{KeyPrefix}:{context}:{entity}`), JSON olarak serileştirilir.
+  (`{KeyPrefix}:{context}:{entity}`) ve private alanlar dahil alan alan JSON olarak serileştirilir.
+  Private setter'ı olan, parametresiz constructor'ı olmayan ya da türetilmiş tipteki entity'ler
+  yüklendikleri gibi geri gelir. LookupReplica'nın eski bir sürümünün yazdığı snapshot yok sayılır;
+  tablo yeniden yüklenene kadar sorguları veritabanına gider.
+- Redis'e yazma başarısız olursa instance o tabloyu veritabanından yanıtlar ve anahtarı ilk fırsatta
+  Redis'ten siler; böylece hiçbir instance eski snapshot'ı okumaya devam etmez.
 - `Hybrid` modunda her instance yerel bir kopya tutar; başka bir instance tabloyu kaydettiğinde ya
   da kaldırdığında bu kopya `{KeyPrefix}:invalidation` pub/sub kanalıyla geçersiz kılınır. Bir
   sonraki sorgu snapshot'ı Redis'ten yeniden okur.
@@ -333,6 +338,11 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
   cache'teki aynı nesneleri döndürür; birini kaydetmeden değiştirmek, diğer sorguların gördüğünü de
   değiştirir. Çağıranların dönen entity'leri değiştirmesi gerekiyorsa `CloneReturnedEntities = true`
   ayarlayın; her sorgu sahip olunan nesne ve koleksiyonlarla birlikte kendi kopyalarını alır.
+- **Null değerler veritabanına göre davranır.** SQL bir null'ı ifade boyunca taşır, LINQ to Objects ise
+  hata fırlatır: null bir string'in metodunu çağırmak, null bir nullable'ın `.Value`'sunu okumak ya da
+  left join'de eşleşmeyen satırı okumak gibi. Bellekte böyle bir değerle karşılaşan sorguyu veritabanı
+  yanıtlar, yani sonuç veritabanınınkiyle aynıdır. Sorgunun cache'te kalması için önce null kontrolü
+  yapın (`c.Note != null && c.Note.Contains("x")`).
 - **String karşılaştırma ve sıralama veritabanına değil .NET'e göre yapılır.** `c.Code == "tr"` bellekte
   büyük/küçük harfe duyarlıdır, SQL Server collation'ı ise duyarsız olabilir. `OrderBy(c => c.Name)`
   kolonun collation'ına göre değil, uygulamanın culture ayarına göre sıralar.

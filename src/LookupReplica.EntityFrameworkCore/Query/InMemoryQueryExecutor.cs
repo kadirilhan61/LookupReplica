@@ -9,6 +9,10 @@ internal static class InMemoryQueryExecutor
     private delegate object AsyncResultFactory(Func<object?> run, CancellationToken cancellationToken);
 
     private static readonly ConcurrentDictionary<Type, AsyncResultFactory> AsyncFactories = new();
+    private static readonly ConcurrentDictionary<Type, Func<object, object>> Materializers = new();
+
+    /// <summary>The message of the exception thrown when a null <see cref="Nullable{T}"/> is read.</summary>
+    private static readonly string NoValueMessage = GetNoValueMessage();
 
     /// <summary>
     /// EF Core asks for <c>Task&lt;T&gt;</c> for async scalar operators (FirstOrDefaultAsync, CountAsync...)
@@ -25,8 +29,33 @@ internal static class InMemoryQueryExecutor
         return definition == typeof(Task<>) || definition == typeof(IAsyncEnumerable<>);
     }
 
+    /// <summary>
+    /// Whether <paramref name="exception"/>, thrown while running a query against cached rows, means that the
+    /// query met a null value: SQL propagates nulls where LINQ to Objects throws, so the database must answer.
+    /// </summary>
+    public static bool NeedsDatabase(Exception exception)
+    {
+        while (exception is TargetInvocationException { InnerException: { } inner })
+        {
+            exception = inner;
+        }
+
+        return exception is NullReferenceException
+            || (exception is InvalidOperationException && exception.Message == NoValueMessage);
+    }
+
+    /// <summary>
+    /// Runs the query. A sequence is read to the end here, as EF Core calls this when enumeration starts,
+    /// so that an error in the middle of it is seen before any row reaches the caller.
+    /// </summary>
     public static TResult Execute<TResult>(Func<object?> run)
-        => (TResult)run()!;
+    {
+        var result = run();
+        var resultType = typeof(TResult);
+        return result is not null && resultType.IsGenericType && resultType.GetGenericTypeDefinition() == typeof(IEnumerable<>)
+            ? (TResult)Materializers.GetOrAdd(resultType.GetGenericArguments()[0], CreateMaterializer)(result)
+            : (TResult)result!;
+    }
 
     public static TResult ExecuteAsync<TResult>(Func<object?> run, CancellationToken cancellationToken)
         => (TResult)AsyncFactories.GetOrAdd(typeof(TResult), CreateAsyncFactory)(run, cancellationToken);
@@ -54,7 +83,7 @@ internal static class InMemoryQueryExecutor
         {
             return Task.FromResult((T)run()!);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!NeedsDatabase(exception))
         {
             // EF Core reports errors such as "Sequence contains no elements" through the task.
             return Task.FromException<T>(exception);
@@ -62,7 +91,30 @@ internal static class InMemoryQueryExecutor
     }
 
     private static IAsyncEnumerable<T> CreateAsyncEnumerable<T>(Func<object?> run, CancellationToken cancellationToken)
-        => new SynchronousAsyncEnumerable<T>((IEnumerable<T>)run()!);
+        => new SynchronousAsyncEnumerable<T>(((IEnumerable<T>)run()!).ToArray());
+
+    private static Func<object, object> CreateMaterializer(Type elementType)
+        => typeof(InMemoryQueryExecutor)
+            .GetMethod(nameof(Materialize), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(elementType)
+            .CreateDelegate<Func<object, object>>();
+
+    private static object Materialize<T>(object source) => ((IEnumerable<T>)source).ToArray();
+
+    private static string GetNoValueMessage()
+    {
+        try
+        {
+#pragma warning disable CS8629 // Reading the null value is the point: it gives the runtime's message.
+            _ = ((int?)null).Value;
+#pragma warning restore CS8629
+            return string.Empty;
+        }
+        catch (InvalidOperationException exception)
+        {
+            return exception.Message;
+        }
+    }
 
     /// <summary>Exposes an in-memory sequence through the async enumeration API EF Core's async operators use.</summary>
     private sealed class SynchronousAsyncEnumerable<T> : IAsyncEnumerable<T>
