@@ -314,6 +314,11 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 `UseStackExchangeRedis` accepts a configuration string, `ConfigurationOptions`, or an existing
 `IConnectionMultiplexer` that you manage. When LookupReplica creates the connection, it disposes it too.
 
+A connection LookupReplica creates is opened with `AbortOnConnectFail = false` and, unless you set
+another backlog policy, `BacklogPolicy.FailFast`. The application starts while Redis is down, and
+queries go to the database at once instead of waiting for Redis. Use the same settings for a
+connection you pass in.
+
 - Snapshots are stored in Redis under the same keys as the in-memory cache (`{KeyPrefix}:{context}:{entity}`),
   serialized as JSON field by field, private fields included. Entities with private setters, without a
   parameterless constructor or of a derived type come back exactly as they were loaded. A snapshot
@@ -323,7 +328,8 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
   Redis as soon as it can, so that no instance keeps reading the older snapshot.
 - In `Hybrid` mode, each instance keeps a local copy and invalidates it over the
   `{KeyPrefix}:invalidation` pub/sub channel when another instance saves or removes a table. The next
-  query reloads the snapshot from Redis.
+  query reloads the snapshot from Redis. Until the channel is subscribed, for example while Redis was
+  down at startup, the instance reads Redis on every query, as in `Distributed` mode.
 - A different `KeyPrefix` isolates both the keys and the pub/sub channel, so several applications can
   share one Redis server.
 - When several instances load the same table at startup, a Redis lock (`{key}:load-lock`) lets one

@@ -365,7 +365,7 @@ public sealed class LookupTableLoader
                     return;
                 }
 
-                await LoadTableCoreAsync(context, source, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
+                await LoadTableCoreAsync(context, source, table, key, name, throwOnFailure, sync, keepCachedOnCancel: skipIfLoadedByOther, cancellationToken).ConfigureAwait(false);
             }
 
             return;
@@ -386,7 +386,7 @@ public sealed class LookupTableLoader
                 return;
             }
 
-            await LoadTableCoreAsync(context, source, table, key, name, throwOnFailure, sync, cancellationToken).ConfigureAwait(false);
+            await LoadTableCoreAsync(context, source, table, key, name, throwOnFailure, sync, keepCachedOnCancel: skipIfLoadedByOther, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -398,6 +398,7 @@ public sealed class LookupTableLoader
         string name,
         bool throwOnFailure,
         bool sync,
+        bool keepCachedOnCancel,
         CancellationToken cancellationToken)
     {
         // A load that starts later reads newer rows, so only it may replace what an earlier load stored.
@@ -430,6 +431,13 @@ public sealed class LookupTableLoader
                 _logger.LogDebug("Skipped an older load of lookup table {Table}: a newer one is already cached.", name);
                 RecordLoad(activity, name, "skipped", rows: null, stopwatch.Elapsed);
             }
+        }
+        catch (OperationCanceledException) when (keepCachedOnCancel)
+        {
+            // Loading every table, at startup or for a periodic refresh, was canceled, for example because
+            // the host is stopping. Nothing says the cached rows are stale, so they stay.
+            RecordLoad(activity, name, "canceled", rows: null, stopwatch.Elapsed);
+            throw;
         }
         catch (Exception exception)
         {

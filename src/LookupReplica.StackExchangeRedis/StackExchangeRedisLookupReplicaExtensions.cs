@@ -43,15 +43,25 @@ public static class StackExchangeRedisLookupReplicaExtensions
 
     /// <summary>
     /// Connects to Redis with <paramref name="configuration"/> and uses it as the cache provider.
-    /// The connection is created and disposed by LookupReplica.
+    /// The connection is created and disposed by LookupReplica. It is opened with
+    /// <see cref="ConfigurationOptions.AbortOnConnectFail"/> off and, unless another backlog policy is set,
+    /// <see cref="BacklogPolicy.FailFast"/>: the application starts while Redis is down, and queries go to
+    /// the database at once instead of waiting for Redis.
     /// </summary>
     /// <param name="builder">The builder returned by <c>AddLookupReplica</c>.</param>
-    /// <param name="configuration">The Redis connection options.</param>
+    /// <param name="configuration">The Redis connection options. A copy is changed, never this instance.</param>
     /// <returns>The same builder, for chaining.</returns>
     public static LookupReplicaBuilder UseStackExchangeRedis(this LookupReplicaBuilder builder, ConfigurationOptions configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
-        return Register(builder, _ => (ConnectionMultiplexer.Connect(configuration), OwnsConnection: true));
+        var options = configuration.Clone();
+        options.AbortOnConnectFail = false;
+        if (ReferenceEquals(options.BacklogPolicy, BacklogPolicy.Default))
+        {
+            options.BacklogPolicy = BacklogPolicy.FailFast;
+        }
+
+        return Register(builder, _ => (ConnectionMultiplexer.Connect(options), OwnsConnection: true));
     }
 
     private static LookupReplicaBuilder Register(

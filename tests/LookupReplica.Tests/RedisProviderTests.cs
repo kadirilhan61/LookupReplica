@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
 
 namespace LookupReplica.Tests;
@@ -149,6 +150,60 @@ public sealed class RedisProviderTests
         Assert.Null(provider.Get(Key));
     }
 
+    [Fact]
+    public void A_snapshot_read_while_an_invalidation_arrives_is_not_kept_as_the_local_copy()
+    {
+        var redis = new FakeRedis();
+        using var writer = Provider(redis, LookupCacheMode.Distributed);
+        using var reader = Provider(redis, LookupCacheMode.Hybrid);
+        writer.Set(Key, Snapshot("OLD"));
+
+        // Another instance saves NEW and publishes its invalidation while the reader is reading OLD.
+        redis.OnStringGet = _ =>
+        {
+            redis.OnStringGet = null;
+            writer.Set(Key, Snapshot("NEW"));
+            redis.Publish($"another-instance|{Key}");
+        };
+
+        Assert.Equal("OLD", Code(reader.Get(Key)));
+        Assert.Equal("NEW", Code(reader.Get(Key)));
+    }
+
+    [Fact]
+    public void Without_the_invalidation_channel_Hybrid_mode_reads_Redis_until_it_is_subscribed()
+    {
+        var redis = new FakeRedis { FailSubscriptions = true };
+        using var writer = Provider(redis, LookupCacheMode.Distributed);
+        using var reader = Provider(redis, LookupCacheMode.Hybrid);
+        writer.Set(Key, Snapshot("OLD"));
+        Assert.Equal("OLD", Code(reader.Get(Key)));
+
+        // Not subscribed: an invalidation could not reach the reader, so it must not keep a local copy.
+        writer.Set(Key, Snapshot("NEW"));
+        Assert.Equal("NEW", Code(reader.Get(Key)));
+
+        redis.FailSubscriptions = false;
+        redis.RaiseConnectionRestored();
+        Assert.Equal("NEW", Code(reader.Get(Key)));
+        redis.Store[Key] = redis.Store[Key].Replace("NEW", "CHANGED", StringComparison.Ordinal);
+        Assert.Equal("NEW", Code(reader.Get(Key)));
+    }
+
+    [Theory]
+    [InlineData(LookupCacheMode.Distributed)]
+    [InlineData(LookupCacheMode.Hybrid)]
+    public async Task The_application_starts_and_queries_the_database_while_Redis_is_down(LookupCacheMode mode)
+    {
+        await using var host = await TestHost.CreateAsync(
+            options => options.Mode = mode,
+            configureBuilder: builder => builder.UseStackExchangeRedis("127.0.0.1:1,connectTimeout=200"));
+        var db = host.NewContext();
+
+        Assert.Equal("Türkiye", (await db.Countries.FirstAsync(c => c.Code == "TR", TestHost.Ct)).Name);
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
     private static StackExchangeRedisLookupCacheProvider Provider(FakeRedis redis, LookupCacheMode mode)
         => new(redis.Connection, new LookupReplicaOptions { Mode = mode });
 
@@ -162,6 +217,7 @@ public sealed class RedisProviderTests
 public sealed class FakeRedis
 {
     private EventHandler<ConnectionFailedEventArgs>? _restored;
+    private Action<RedisChannel, RedisValue>? _invalidation;
 
     public FakeRedis()
     {
@@ -180,6 +236,13 @@ public sealed class FakeRedis
     public ConcurrentDictionary<string, string> Store { get; } = new();
 
     public bool Down { get; set; }
+
+    public bool FailSubscriptions { get; set; }
+
+    /// <summary>Runs after a value was read and before it is returned, to simulate what happens meanwhile.</summary>
+    public Action<string>? OnStringGet { get; set; }
+
+    public void Publish(string message) => _invalidation?.Invoke(RedisChannel.Literal("invalidation"), message);
 
     public IConnectionMultiplexer Connection { get; }
 
@@ -202,7 +265,12 @@ public sealed class FakeRedis
         var key = args.Length > 0 && args[0] is RedisKey redisKey ? (string?)redisKey : null;
         return method.Name switch
         {
-            nameof(IDatabase.StringGet) => Run(() => Store.TryGetValue(key!, out var value) ? (RedisValue)value : RedisValue.Null),
+            nameof(IDatabase.StringGet) => Run(() =>
+            {
+                RedisValue read = Store.TryGetValue(key!, out var value) ? value : RedisValue.Null;
+                OnStringGet?.Invoke(key!);
+                return read;
+            }),
             nameof(IDatabase.StringGetAsync) => RunAsync(() => Store.TryGetValue(key!, out var value) ? (RedisValue)value : RedisValue.Null),
             nameof(IDatabase.StringSet) => Run(() => { Store[key!] = ((RedisValue)args[1]!).ToString(); return true; }),
             nameof(IDatabase.StringSetAsync) => RunAsync(() => { Store[key!] = ((RedisValue)args[1]!).ToString(); return true; }),
@@ -215,6 +283,12 @@ public sealed class FakeRedis
     private object? HandleSubscriber(MethodInfo method, object?[] args) => method.Name switch
     {
         nameof(ISubscriber.Publish) => Run(() => 0L),
+        nameof(ISubscriber.Subscribe) => FailSubscriptions
+            ? throw new RedisConnectionException(ConnectionFailureType.SocketFailure, "Redis is down.")
+            : Run(() => _invalidation = (Action<RedisChannel, RedisValue>)args[1]!),
+        nameof(ISubscriber.SubscribeAsync) => FailSubscriptions
+            ? Task.FromException(new RedisConnectionException(ConnectionFailureType.SocketFailure, "Redis is down."))
+            : RunAsync(() => _invalidation = (Action<RedisChannel, RedisValue>)args[1]!),
         nameof(ISubscriber.PublishAsync) => RunAsync(() => 0L),
         _ => DefaultOf(method.ReturnType),
     };

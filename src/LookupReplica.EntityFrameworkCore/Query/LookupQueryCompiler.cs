@@ -38,6 +38,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
     private readonly IQueryCompiler _inner;
     private readonly ICurrentDbContext _currentContext;
     private LookupReplicaRuntime? _runtime;
+    private IAsyncQueryProvider? _queryProvider;
     private bool _runtimeResolved;
 
     public LookupQueryCompiler(IServiceProvider services, ICurrentDbContext currentContext)
@@ -261,6 +262,9 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             return default;
         }
 
+        // EF Core evaluates queries a lambda captures, such as db.Regions in a subquery, before translating;
+        // inlining them the same way lets a subquery on lookup tables run against the cache.
+        query = LookupSubqueryInliner.Inline(query, _queryProvider ??= context.GetService<IAsyncQueryProvider>());
         var analysis = LookupQueryAnalyzer.Analyze(query, context.Model, lookups);
         if (analysis.IsBulkMutation)
         {
