@@ -33,3 +33,7 @@ All notable changes to this project are documented here. The format follows
 - Global query filters are evaluated against cached rows using the current context's values; filtered lookup tables are cached with all rows, `IgnoreQueryFilters()` (including named filters on EF Core 10) is supported, and filters that need the database fall back to it.
 - `CloneReturnedEntities` option: queries return copies of cached entities (including owned objects and collections) so changing a result cannot change the cache.
 - Metrics and OpenTelemetry support: `lookupreplica.queries`, `lookupreplica.query.fallbacks`, `lookupreplica.cache.query.duration`, `lookupreplica.table.loads`, `lookupreplica.table.load.duration` and `lookupreplica.table.rows` on the `LookupReplica` meter, plus `lookupreplica.query` and `lookupreplica.load` activities on the `LookupReplica` activity source; names are exposed by `LookupReplicaDiagnostics`.
+
+### Changed
+
+- Queries answered from the cache run through a compiled delegate shared by every query of the same shape, instead of being compiled on every run: about 10 times faster (for example 320 µs → 29 µs for a lookup by code, 645 µs → 54 µs for a join of two lookup tables). Shapes that cannot be compiled this way still run in memory through LINQ to Objects.

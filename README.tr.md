@@ -215,13 +215,29 @@ LookupQueryCompiler  (EF Core'un IQueryCompiler'ını sarar)
    ├─ Sorgudaki her tablo cache'lenmiş bir lookup tablosu mu?
    ├─ Sadece bellekte de aynı sonucu veren operatörler mi kullanılıyor?
    │
-   ├─ evet  → tablo cache'teki satırlarla değiştirilir, sorguyu LINQ-to-Objects çalıştırır
+   ├─ evet  → tablo cache'teki satırlarla değiştirilir, sorguyu derlenmiş bir LINQ-to-Objects delegate'i çalıştırır
    └─ hayır → EF Core'un kendi derleyicisi sorguyu SQL'e çevirir, LookupReplica hiç yokmuş gibi
 ```
 
 LookupReplica, EF Core'un query compiler'ını decorator pattern ile sarar. Böylece senkron ya da
 asenkron her LINQ sorgusunu EF Core çevirmeden önce görür. `Where` ve `ToList` extension metotlardır
 ve override edilemez; her sorgunun geçtiği tek nokta query compiler'dır.
+
+Bellekte bir sorgu çalıştırmanın en yavaş kısmı expression tree'yi derlemektir. Bu yüzden LookupReplica
+her sorgu *şeklini* bir kez derler. Sabitler ve yakalanan değişkenler parametreye dönüşür: `c.Code == code`
+ilk çalıştığında derlenir ve diğer her `code` için yeniden kullanılır. Bu şekilde derlenemeyen sorgular da
+yine bellekte, LINQ to Objects'in kendi query provider'ıyla çalışır.
+
+250 satırlık bir tabloda (Apple M serisi, .NET 10, karşılaştırma için veritabanı olarak bellek içi SQLite):
+
+| Sorgu | Cache'ten | Veritabanından |
+|---|---|---|
+| `FirstOrDefault(c => c.Code == code)` | ~11–30 µs | ~80 µs |
+| `Where(...).ToList()` | ~27 µs | |
+| `Count()` | ~14 µs | |
+| İki lookup tablosunun join'i | ~54 µs | |
+
+Gerçek bir veritabanında ağ gidiş-dönüşü de eklendiği için fark daha büyüktür.
 
 ## Cache'ten ne yanıtlanır
 
@@ -351,7 +367,7 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
 - [x] Global query filter desteği
 - [x] Dönen entity'leri isteğe bağlı kopyalama
 - [x] Metrikler ve OpenTelemetry
-- [ ] Daha hızlı bellek içi sorgular için derlenmiş expression cache'i
+- [x] Daha hızlı bellek içi sorgular için derlenmiş expression cache'i
 
 Bunlardan birini daha erken mi istiyorsunuz? Bir issue açın ya da mevcut olana 👍 ile oy verin.
 

@@ -214,13 +214,29 @@ LookupQueryCompiler  (decorates EF Core's IQueryCompiler)
    ├─ Does every table in the query belong to a cached lookup table?
    ├─ Does it use only operators that give the same answer in memory?
    │
-   ├─ yes → the table is replaced with the cached rows and LINQ-to-Objects runs the query
+   ├─ yes → the table is replaced with the cached rows and a compiled LINQ-to-Objects delegate runs the query
    └─ no  → EF Core's own compiler translates it to SQL, as if LookupReplica were not there
 ```
 
 LookupReplica wraps EF Core's query compiler with the decorator pattern, so it sees every LINQ
 query, sync or async, before EF Core translates it. `Where` and `ToList` are extension methods
 and cannot be overridden; the query compiler is the one place every query passes through.
+
+Compiling an expression tree is the slowest part of running a query in memory, so LookupReplica
+compiles each query *shape* once. Constants and captured variables become parameters, so
+`c.Code == code` is compiled on its first run and reused for every other `code`. Shapes it cannot
+compile this way still run in memory, through LINQ to Objects' own query provider.
+
+On a 250-row table (Apple M-series, .NET 10, in-memory SQLite as the database for comparison):
+
+| Query | From the cache | From the database |
+|---|---|---|
+| `FirstOrDefault(c => c.Code == code)` | ~11–30 µs | ~80 µs |
+| `Where(...).ToList()` | ~27 µs | |
+| `Count()` | ~14 µs | |
+| Join of two lookup tables | ~54 µs | |
+
+A real database adds a network round trip, so the gap there is larger.
 
 ## What is served from the cache
 
@@ -349,7 +365,7 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 - [x] Global query filters
 - [x] Optional cloning of returned entities
 - [x] Metrics and OpenTelemetry
-- [ ] Compiled expression cache for faster in-memory queries
+- [x] Compiled expression cache for faster in-memory queries
 
 Want one of these sooner? Open an issue or vote on an existing one with 👍.
 

@@ -21,8 +21,8 @@ namespace LookupReplica.Internal;
 internal sealed class LookupQueryCompiler : IQueryCompiler
 {
     private static readonly MethodInfo OfTypeMethod = typeof(Enumerable).GetMethod(nameof(Enumerable.OfType))!;
-    private static readonly MethodInfo CloneQueryableMethod =
-        typeof(LookupQueryCompiler).GetMethod(nameof(CloneQueryable), BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly MethodInfo CloneRowsMethod =
+        typeof(LookupQueryCompiler).GetMethod(nameof(CloneRows), BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly ConcurrentDictionary<Type, MethodInfo> WhereMethods = new();
 
     private static readonly MethodInfo WhereMethod = typeof(Queryable).GetMethods()
@@ -68,7 +68,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             var stopwatch = Stopwatch.StartNew();
             try
             {
-                return InMemoryQueryExecutor.Execute<TResult>(plan.CacheProvider!, plan.CacheQuery);
+                return InMemoryQueryExecutor.Execute<TResult>(plan.CacheQuery);
             }
             catch (Exception exception)
             {
@@ -116,7 +116,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             var stopwatch = Stopwatch.StartNew();
             try
             {
-                return InMemoryQueryExecutor.ExecuteAsync<TResult>(plan.CacheProvider!, plan.CacheQuery, cancellationToken);
+                return InMemoryQueryExecutor.ExecuteAsync<TResult>(plan.CacheQuery, cancellationToken);
             }
             catch (Exception exception)
             {
@@ -207,7 +207,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         {
             var mutated = analysis.CacheableTableNames();
             LogDatabase(runtime, analysis.UnsupportedReason!);
-            return new QueryPlan(null, null, mutated.Count > 0 ? mutated : null);
+            return new QueryPlan(null, mutated.Count > 0 ? mutated : null);
         }
 
         if (analysis.IsLoad)
@@ -228,8 +228,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             return analysis.Roots.Count == 0 ? default : Fallback(analysis, reason);
         }
 
-        var sources = new Dictionary<IEntityType, IQueryable>(analysis.Roots.Count);
-        IQueryProvider? provider = null;
+        var sources = new Dictionary<IEntityType, LookupQuerySource>(analysis.Roots.Count);
         var database = DatabaseIdentity.Of(context);
         var clone = runtime.Options.CloneReturnedEntities && lookups.ReturnsEntities(resultType);
         foreach (var (entityType, table) in analysis.Roots)
@@ -251,7 +250,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
                 return Fallback(analysis, why);
             }
 
-            var source = CreateQueryable(snapshot, entityType, clone ? context.Model : null);
+            var rows = CreateRows(snapshot, entityType, clone ? context.Model : null);
             var filter = LookupQueryFilters.Build(
                 entityType,
                 context,
@@ -265,13 +264,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
                 return Fallback(analysis, filterReason);
             }
 
-            if (filter is not null)
-            {
-                source = ApplyFilter(source, entityType.ClrType, filter);
-            }
-
-            sources[entityType] = source;
-            provider ??= source.Provider;
+            sources[entityType] = new LookupQuerySource(rows, entityType.ClrType, filter);
         }
 
         if (runtime.QueryLogger.IsEnabled(LogLevel.Debug))
@@ -282,15 +275,13 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         }
 
         return new QueryPlan(
-            new LookupQueryRewriter(sources).Visit(query),
-            provider,
+            Prepare(query, sources),
             null,
             QueryTables: LookupReplicaTelemetry.JoinTables(analysis.Roots.Keys.Select(static e => e.DisplayName())));
     }
 
     private static QueryPlan Fallback(LookupQueryAnalyzer analysis, string reason)
         => new(
-            null,
             null,
             null,
             reason,
@@ -308,13 +299,37 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         }
     }
 
+    /// <summary>
+    /// Prepares the query to run against the cached rows. A query whose shape was seen before reuses its
+    /// compiled delegate; one that uses something the compiled path does not handle runs through LINQ to
+    /// Objects' own query provider, which compiles it on every run.
+    /// </summary>
+    private static Func<object?> Prepare(Expression query, Dictionary<IEntityType, LookupQuerySource> sources)
+    {
+        if (CompiledLookupQuery.Create(query, sources) is { } compiled)
+        {
+            return compiled.Run;
+        }
+
+        var queryables = new Dictionary<IEntityType, IQueryable>(sources.Count);
+        foreach (var (entityType, source) in sources)
+        {
+            var queryable = Queryable.AsQueryable(source.Rows);
+            queryables[entityType] = source.Filter is null ? queryable : ApplyFilter(queryable, source.ClrType, source.Filter);
+        }
+
+        var rewritten = new LookupQueryRewriter(queryables).Visit(query);
+        var provider = queryables.Values.First().Provider;
+        return () => provider.Execute(rewritten);
+    }
+
     private static IQueryable ApplyFilter(IQueryable source, Type clrType, LambdaExpression filter)
     {
         var method = WhereMethods.GetOrAdd(clrType, static type => WhereMethod.MakeGenericMethod(type));
         return (IQueryable)method.Invoke(null, [source, filter])!;
     }
 
-    private static IQueryable CreateQueryable(LookupSnapshot snapshot, IEntityType entityType, IModel? cloneModel)
+    private static IEnumerable CreateRows(LookupSnapshot snapshot, IEntityType entityType, IModel? cloneModel)
     {
         var clrType = entityType.ClrType;
         // A query on a derived type of a cached hierarchy reads the root type's rows.
@@ -322,23 +337,17 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             ? snapshot.Items
             : (IEnumerable)OfTypeMethod.MakeGenericMethod(clrType).Invoke(null, [snapshot.Items])!;
 
-        if (cloneModel is not null)
-        {
-            return (IQueryable)CloneQueryableMethod
-                .MakeGenericMethod(clrType)
-                .Invoke(null, [rows, entityType, cloneModel])!;
-        }
-
-        return Queryable.AsQueryable(rows);
+        return cloneModel is null
+            ? rows
+            : (IEnumerable)CloneRowsMethod.MakeGenericMethod(clrType).Invoke(null, [rows, entityType, cloneModel])!;
     }
 
-    private static IQueryable CloneQueryable<T>(IEnumerable<T> rows, IEntityType entityType, IModel model)
+    private static IEnumerable<T> CloneRows<T>(IEnumerable<T> rows, IEntityType entityType, IModel model)
         where T : class
-        => Queryable.AsQueryable(rows.Select(row => (T)LookupEntityCloner.Clone(row, entityType, model)));
+        => rows.Select(row => (T)LookupEntityCloner.Clone(row, entityType, model));
 
     private readonly record struct QueryPlan(
-        Expression? CacheQuery,
-        IQueryProvider? CacheProvider,
+        Func<object?>? CacheQuery,
         IReadOnlyCollection<string>? MutatedTables,
         string? FallbackReason = null,
         string? QueryTables = null);

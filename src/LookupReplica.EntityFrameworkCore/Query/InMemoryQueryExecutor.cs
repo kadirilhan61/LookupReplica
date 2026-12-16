@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Linq.Expressions;
 using System.Reflection;
 
 namespace LookupReplica.Internal;
@@ -7,7 +6,7 @@ namespace LookupReplica.Internal;
 /// <summary>Runs a rewritten query against cached rows and shapes the result the way EF Core would.</summary>
 internal static class InMemoryQueryExecutor
 {
-    private delegate object AsyncResultFactory(IQueryProvider provider, Expression query, CancellationToken cancellationToken);
+    private delegate object AsyncResultFactory(Func<object?> run, CancellationToken cancellationToken);
 
     private static readonly ConcurrentDictionary<Type, AsyncResultFactory> AsyncFactories = new();
 
@@ -26,11 +25,11 @@ internal static class InMemoryQueryExecutor
         return definition == typeof(Task<>) || definition == typeof(IAsyncEnumerable<>);
     }
 
-    public static TResult Execute<TResult>(IQueryProvider provider, Expression query)
-        => provider.Execute<TResult>(query);
+    public static TResult Execute<TResult>(Func<object?> run)
+        => (TResult)run()!;
 
-    public static TResult ExecuteAsync<TResult>(IQueryProvider provider, Expression query, CancellationToken cancellationToken)
-        => (TResult)AsyncFactories.GetOrAdd(typeof(TResult), CreateAsyncFactory)(provider, query, cancellationToken);
+    public static TResult ExecuteAsync<TResult>(Func<object?> run, CancellationToken cancellationToken)
+        => (TResult)AsyncFactories.GetOrAdd(typeof(TResult), CreateAsyncFactory)(run, cancellationToken);
 
     private static AsyncResultFactory CreateAsyncFactory(Type resultType)
     {
@@ -44,7 +43,7 @@ internal static class InMemoryQueryExecutor
             .CreateDelegate<AsyncResultFactory>();
     }
 
-    private static Task<T> CreateTask<T>(IQueryProvider provider, Expression query, CancellationToken cancellationToken)
+    private static Task<T> CreateTask<T>(Func<object?> run, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -53,7 +52,7 @@ internal static class InMemoryQueryExecutor
 
         try
         {
-            return Task.FromResult(provider.Execute<T>(query));
+            return Task.FromResult((T)run()!);
         }
         catch (Exception exception)
         {
@@ -62,8 +61,8 @@ internal static class InMemoryQueryExecutor
         }
     }
 
-    private static IAsyncEnumerable<T> CreateAsyncEnumerable<T>(IQueryProvider provider, Expression query, CancellationToken cancellationToken)
-        => new SynchronousAsyncEnumerable<T>(provider.Execute<IEnumerable<T>>(query));
+    private static IAsyncEnumerable<T> CreateAsyncEnumerable<T>(Func<object?> run, CancellationToken cancellationToken)
+        => new SynchronousAsyncEnumerable<T>((IEnumerable<T>)run()!);
 
     /// <summary>Exposes an in-memory sequence through the async enumeration API EF Core's async operators use.</summary>
     private sealed class SynchronousAsyncEnumerable<T> : IAsyncEnumerable<T>

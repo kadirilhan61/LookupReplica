@@ -21,4 +21,8 @@
     <ProjectReference Include="..\LookupReplica.Core\LookupReplica.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="LookupReplica.Tests" />
+  </ItemGroup>
+
 </Project>
