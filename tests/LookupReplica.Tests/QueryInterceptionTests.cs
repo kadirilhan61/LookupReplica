@@ -31,6 +31,27 @@ public sealed class QueryInterceptionTests
     }
 
     [Fact]
+    public async Task Async_enumeration_of_cached_rows_honors_WithCancellation()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var context = host.NewContext();
+        using var cts = new CancellationTokenSource();
+        var read = new List<string>();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var country in context.Countries.OrderBy(c => c.Id).AsAsyncEnumerable().WithCancellation(cts.Token))
+            {
+                read.Add(country.Code);
+                await cts.CancelAsync();
+            }
+        });
+
+        Assert.Equal(["TR"], read);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
     public async Task Async_operators_are_served_from_the_cache()
     {
         await using var host = await TestHost.CreateAsync();

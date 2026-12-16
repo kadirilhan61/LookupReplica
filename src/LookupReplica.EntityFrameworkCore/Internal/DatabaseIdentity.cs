@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -33,7 +35,7 @@ internal sealed record DatabaseTarget(
         var options = context.GetService<IDbContextOptions>();
         var source = DatabaseIdentity.Of(context);
         string? connectionString = null;
-        if (source is not null)
+        if (source is not null && context.Database.IsRelational())
         {
             // The configured string keeps the password even after a driver drops it from an open connection.
             connectionString = options.FindExtension<RelationalOptionsExtension>()?.ConnectionString
@@ -48,21 +50,59 @@ internal static class DatabaseIdentity
 {
     private static readonly ConditionalWeakTable<string, string> Hashes = new();
 
+    // The EF Core InMemory provider is found by its options rather than referenced, so that LookupReplica
+    // does not depend on it: a database there is named by StoreName within a DatabaseRoot.
+    private static readonly ConcurrentDictionary<Type, (PropertyInfo Name, PropertyInfo? Root)?> InMemoryProperties = new();
+    private static readonly ConditionalWeakTable<object, Root> InMemoryRoots = new();
+    private static readonly Root DefaultInMemoryRoot = new("default");
+
     /// <summary>
-    /// A hash of the context's connection string without passwords, or <see langword="null"/> when the
-    /// provider has no connection string (for example the EF Core InMemory provider).
+    /// A hash of the context's connection string without passwords; for the EF Core InMemory provider, of
+    /// its database name and root. <see langword="null"/> when the provider names no database.
     /// </summary>
     public static string? Of(DbContext context)
     {
         if (!context.Database.IsRelational())
         {
-            return null;
+            return OfNonRelational(context);
         }
 
         var connectionString = context.Database.GetConnectionString();
         return string.IsNullOrEmpty(connectionString)
             ? null
             : Hashes.GetValue(connectionString, static value => Hash(value));
+    }
+
+    private static string? OfNonRelational(DbContext context)
+    {
+        foreach (var extension in context.GetService<IDbContextOptions>().Extensions)
+        {
+            if (InMemoryProperties.GetOrAdd(extension.GetType(), FindInMemoryProperties) is not { } properties
+                || properties.Name.GetValue(extension) is not string name)
+            {
+                continue;
+            }
+
+            // Databases with the same name in different roots are different databases.
+            var root = properties.Root?.GetValue(extension) is { } value
+                ? InMemoryRoots.GetValue(value, static _ => new Root(Guid.NewGuid().ToString("N")))
+                : DefaultInMemoryRoot;
+            return root.Hashes.GetOrAdd(name, static (database, id) => HashText($"inmemory|{id}|{database}"), root.Id);
+        }
+
+        return null;
+    }
+
+    private static (PropertyInfo Name, PropertyInfo? Root)? FindInMemoryProperties(Type extensionType)
+    {
+        if (extensionType.FullName != "Microsoft.EntityFrameworkCore.InMemory.Infrastructure.Internal.InMemoryOptionsExtension"
+            || extensionType.GetProperty("StoreName") is not { } name
+            || name.PropertyType != typeof(string))
+        {
+            return null;
+        }
+
+        return (name, extensionType.GetProperty("DatabaseRoot"));
     }
 
     private static string Hash(string connectionString)
@@ -89,6 +129,17 @@ internal static class DatabaseIdentity
             normalized = connectionString;
         }
 
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+        return HashText(normalized);
+    }
+
+    private static string HashText(string text)
+    {
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    }
+
+    /// <summary>An InMemory database root: an id that tells it apart, and the identities of its databases.</summary>
+    private sealed record Root(string Id)
+    {
+        public ConcurrentDictionary<string, string> Hashes { get; } = new();
     }
 }

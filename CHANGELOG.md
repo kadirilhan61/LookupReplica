@@ -50,3 +50,4 @@ All notable changes to this project are documented here. The format follows
 - Redis `Hybrid` mode: a snapshot read from Redis while an invalidation arrived could be kept as the local copy and served after the change. While the invalidation channel is not subscribed, local copies are not used.
 - Redis: the application starts while Redis is down. Connections LookupReplica creates use `AbortOnConnectFail = false` and, unless another backlog policy is set, `BacklogPolicy.FailFast`, so queries go to the database at once instead of waiting.
 - Canceling the load of every table, at startup or for a periodic refresh (for example when the host stops), no longer removes the tables already cached.
+- With the EF Core InMemory provider, databases with different names or `InMemoryDatabaseRoot`s now have their own cache entries; they used to share one, so a query could return another database's rows.
