@@ -47,6 +47,10 @@ internal sealed class LookupModelInfo
             var table = new LookupTableInfo(entityType, GetNotCacheableReason(entityType));
             _tables.Add(entityType, table);
             HasCacheableTables |= table.IsCacheable;
+            if (table.IsCacheable)
+            {
+                LookupEntityTypes.Register(entityType.ClrType, entityType.GetDerivedTypesInclusive().Select(static e => e.ClrType));
+            }
         }
     }
 

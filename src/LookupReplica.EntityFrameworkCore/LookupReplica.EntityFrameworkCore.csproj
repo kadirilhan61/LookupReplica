@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LookupReplica.Tests" />
+    <InternalsVisibleTo Include="LookupReplica.StackExchangeRedis" />
   </ItemGroup>
 
 </Project>

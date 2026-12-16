@@ -294,11 +294,14 @@ await loader.ReloadAsync(tenantDb, new[] { typeof(Country) });
 | Mode | Where the rows live | Status |
 |---|---|---|
 | `InMemory` | Each application instance's memory | ✅ available |
-| `Distributed` | Redis only, read on every query | ✅ available |
+| `Distributed` | Redis as the only shared copy; every query checks its version | ✅ available |
 | `Hybrid` | Redis as the shared copy plus an in-memory copy per instance, refreshed over Redis pub/sub | ✅ available |
 
-Redis cannot run LINQ, so queries always run in memory. In `Distributed` mode the rows come from Redis
-on every query; in `Hybrid` mode they come from the local copy, and Redis keeps the instances in step.
+Redis cannot run LINQ, so queries always run in memory. In `Distributed` mode every query reads the
+version of the table's snapshot from Redis, a few bytes, and downloads the snapshot only when the
+version differs from the copy the instance read last; each query therefore sees the latest snapshot in
+Redis. In `Hybrid` mode queries use the local copy without asking Redis, and Redis pub/sub keeps the
+instances in step. Both modes keep a copy of each table in every instance's memory.
 
 ## Redis (Distributed and Hybrid)
 
@@ -324,6 +327,10 @@ connection you pass in.
   parameterless constructor or of a derived type come back exactly as they were loaded. A snapshot
   written by an older version of LookupReplica is ignored, and its queries go to the database until
   the table is loaded again.
+- A snapshot can only create instances of the lookup tables' own entity types and their derived types.
+  Type names in a payload are matched against the lookup tables of the application's EF Core models,
+  never loaded by name, so whoever can write to Redis cannot make the application instantiate any
+  other type. Still, keep Redis private to your application, as its contents are served to queries.
 - If a write to Redis fails, the instance answers that table from the database and removes the key from
   Redis as soon as it can, so that no instance keeps reading the older snapshot.
 - In `Hybrid` mode, each instance keeps a local copy and invalidates it over the
@@ -333,7 +340,9 @@ connection you pass in.
 - A different `KeyPrefix` isolates both the keys and the pub/sub channel, so several applications can
   share one Redis server.
 - When several instances load the same table at startup, a Redis lock (`{key}:load-lock`) lets one
-  instance read the rows from the database while the others wait for the snapshot.
+  instance read the rows from the database while the others wait for the snapshot. The instance that
+  holds the lock renews it while the load runs, so a slow load keeps it; if that instance stops, the
+  lock expires after 30 seconds.
 
 ## Things to know
 
@@ -342,14 +351,18 @@ connection you pass in.
 - **Treat cached entities as read-only by default.** No-tracking queries return the same cached
   instances; changing one without saving changes what other queries see. Set
   `CloneReturnedEntities = true` if callers need to change returned entities; each query then gets
-  its own copies, including owned objects and collections.
+  its own copies, including owned objects and collections, complex type values, arrays and primitive
+  collections.
 - **Null values follow the database.** SQL carries a null through an expression where LINQ to Objects
   throws: a method called on a null string, `.Value` of a null nullable, or a left join that reads a
   missing row. A query that meets such a value in memory is answered by the database, so its result is
   the database's. Check for null first (`c.Note != null && c.Note.Contains("x")`) to keep it in the cache.
 - **String comparison and ordering follow .NET, not the database.** `c.Code == "tr"` is case-sensitive in
   memory while a SQL Server collation may ignore case, and `OrderBy(c => c.Name)` sorts with the current
-  culture rather than the column's collation.
+  culture rather than the column's collation. The server's culture does not change other results:
+  `ToUpper()` and `ToLower()` run as `ToUpperInvariant()` and `ToLowerInvariant()`, and `StartsWith`,
+  `EndsWith`, `IndexOf`, `CompareTo` and `string.Compare` compare ordinally, so an application running
+  with tr-TR does not turn "i" into "İ".
 - **One database per tenant.** Each database has its own cache entries, keyed by a password-free hash
   of its connection string. Load a tenant with `LoadAllAsync(tenantDb)`; `SaveChanges` reloads the
   tenant that saved. Queries on a tenant whose tables are not loaded yet go to the database, and

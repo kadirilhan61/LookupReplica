@@ -295,11 +295,14 @@ await loader.ReloadAsync(tenantDb, new[] { typeof(Country) });
 | Mod | Satırlar nerede | Durum |
 |---|---|---|
 | `InMemory` | Her uygulama örneğinin kendi belleğinde | ✅ hazır |
-| `Distributed` | Sadece Redis'te, her sorguda Redis'ten okunur | ✅ hazır |
+| `Distributed` | Tek ortak kopya Redis'te; her sorgu sürümünü kontrol eder | ✅ hazır |
 | `Hybrid` | Ortak kopya Redis'te, her örnekte ayrıca bellek kopyası; Redis pub/sub ile yenilenir | ✅ hazır |
 
-Redis LINQ çalıştıramaz, bu yüzden sorgular her zaman bellekte çalışır. `Distributed` modda satırlar
-her sorguda Redis'ten gelir. `Hybrid` modda yerel kopyadan gelir, Redis örnekleri senkron tutar.
+Redis LINQ çalıştıramaz, bu yüzden sorgular her zaman bellekte çalışır. `Distributed` modda her sorgu
+tablonun snapshot sürümünü Redis'ten okur (birkaç bayt). Snapshot'ın tamamını ise yalnızca sürüm,
+instance'ın son okuduğu kopyadan farklıysa indirir; böylece her sorgu Redis'teki en güncel snapshot'ı
+görür. `Hybrid` modda sorgular Redis'e sormadan yerel kopyayı kullanır, Redis pub/sub örnekleri senkron
+tutar. İki modda da her tablonun bir kopyası her instance'ın belleğinde durur.
 
 ## Redis (Distributed ve Hybrid)
 
@@ -325,6 +328,10 @@ kullanın.
   Private setter'ı olan, parametresiz constructor'ı olmayan ya da türetilmiş tipteki entity'ler
   yüklendikleri gibi geri gelir. LookupReplica'nın eski bir sürümünün yazdığı snapshot yok sayılır;
   tablo yeniden yüklenene kadar sorguları veritabanına gider.
+- Bir snapshot yalnızca lookup tablolarının kendi entity tiplerinden ve onların türevlerinden nesne
+  oluşturabilir. Payload'daki tip adları uygulamanın EF Core modellerindeki lookup tablolarıyla
+  eşleştirilir, hiçbir zaman adından yüklenmez; böylece Redis'e yazabilen biri uygulamaya başka bir tip
+  oluşturtamaz. Yine de Redis'i uygulamanıza özel tutun, çünkü içeriği sorgulara cevap olarak döner.
 - Redis'e yazma başarısız olursa instance o tabloyu veritabanından yanıtlar ve anahtarı ilk fırsatta
   Redis'ten siler; böylece hiçbir instance eski snapshot'ı okumaya devam etmez.
 - `Hybrid` modunda her instance yerel bir kopya tutar; başka bir instance tabloyu kaydettiğinde ya
@@ -334,7 +341,9 @@ kullanın.
 - Farklı bir `KeyPrefix` hem anahtarları hem pub/sub kanalını izole eder; böylece birden fazla
   uygulama aynı Redis sunucusunu paylaşabilir.
 - Birden fazla instance aynı tabloyu startup'ta yüklerken Redis kilidi (`{key}:load-lock`) yalnızca bir
-  instance'ın satırları veritabanından okumasına izin verir; diğerleri snapshot'ı bekler.
+  instance'ın satırları veritabanından okumasına izin verir; diğerleri snapshot'ı bekler. Kilidi tutan
+  instance yükleme sürdükçe kilidi yeniler, böylece yavaş bir yükleme kilidi kaybetmez; o instance
+  durursa kilit 30 saniye sonra düşer.
 
 ## Bilinmesi gerekenler
 
@@ -343,7 +352,8 @@ kullanın.
 - **Cache'ten gelen entity'lere varsayılan olarak salt okunur davranın.** No-tracking sorgular
   cache'teki aynı nesneleri döndürür; birini kaydetmeden değiştirmek, diğer sorguların gördüğünü de
   değiştirir. Çağıranların dönen entity'leri değiştirmesi gerekiyorsa `CloneReturnedEntities = true`
-  ayarlayın; her sorgu sahip olunan nesne ve koleksiyonlarla birlikte kendi kopyalarını alır.
+  ayarlayın; her sorgu sahip olunan nesne ve koleksiyonlar, complex type değerleri, diziler ve primitive
+  koleksiyonlarla birlikte kendi kopyalarını alır.
 - **Null değerler veritabanına göre davranır.** SQL bir null'ı ifade boyunca taşır, LINQ to Objects ise
   hata fırlatır: null bir string'in metodunu çağırmak, null bir nullable'ın `.Value`'sunu okumak ya da
   left join'de eşleşmeyen satırı okumak gibi. Bellekte böyle bir değerle karşılaşan sorguyu veritabanı
@@ -351,7 +361,10 @@ kullanın.
   yapın (`c.Note != null && c.Note.Contains("x")`).
 - **String karşılaştırma ve sıralama veritabanına değil .NET'e göre yapılır.** `c.Code == "tr"` bellekte
   büyük/küçük harfe duyarlıdır, SQL Server collation'ı ise duyarsız olabilir. `OrderBy(c => c.Name)`
-  kolonun collation'ına göre değil, uygulamanın culture ayarına göre sıralar.
+  kolonun collation'ına göre değil, uygulamanın culture ayarına göre sıralar. Sunucunun culture ayarı
+  diğer sonuçları değiştirmez: `ToUpper()` ve `ToLower()`, `ToUpperInvariant()` ve `ToLowerInvariant()`
+  olarak çalışır; `StartsWith`, `EndsWith`, `IndexOf`, `CompareTo` ve `string.Compare` ordinal
+  karşılaştırır. Böylece tr-TR ile çalışan bir uygulama "i" harfini "İ" yapmaz.
 - **Tenant başına ayrı veritabanı.** Her veritabanının kendi cache kayıtları vardır; anahtarlar
   bağlantı dizesinin parola içermeyen hash'i ile ayrılır. Bir tenant'ı `LoadAllAsync(tenantDb)` ile
   yükleyin; `SaveChanges` kaydedilen tenant'ı yeniler. Tabloları henüz yüklenmemiş tenant'ın sorguları

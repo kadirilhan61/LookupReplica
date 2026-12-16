@@ -258,6 +258,27 @@ public sealed class RedisTests(RedisFixture fixture) : IClassFixture<RedisFixtur
     }
 
     [Fact]
+    public async Task A_held_redis_load_lock_outlives_its_lease_until_it_is_released()
+    {
+        var connection = Connection;
+        var prefix = NewPrefix();
+        using var provider = new StackExchangeRedisLookupCacheProvider(
+            connection,
+            new LookupReplicaOptions { Mode = LookupCacheMode.Distributed, KeyPrefix = prefix });
+
+        var held = await provider.TryAcquireLoadLockAsync(prefix + ":table", TimeSpan.FromMilliseconds(600), Ct);
+        Assert.NotNull(held);
+
+        // Three leases later, a load that is still running keeps its lock.
+        await Task.Delay(TimeSpan.FromMilliseconds(1800), Ct);
+        Assert.Null(await provider.TryAcquireLoadLockAsync(prefix + ":table", TimeSpan.FromSeconds(5), Ct));
+
+        await held.DisposeAsync();
+        using var next = provider.TryAcquireLoadLock(prefix + ":table", TimeSpan.FromSeconds(5));
+        Assert.NotNull(next);
+    }
+
+    [Fact]
     public async Task Concurrent_instances_load_each_table_once_and_share_the_snapshot()
     {
         var connection = Connection;

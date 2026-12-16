@@ -30,6 +30,44 @@ public sealed class QueryInterceptionTests
         Assert.Equal(0, host.Commands.Count);
     }
 
+    [Theory]
+    [InlineData("tr-TR")]
+    [InlineData("en-US")]
+    [InlineData("")]
+    public async Task String_methods_give_the_database_result_whatever_the_server_culture(string culture)
+    {
+        await using var host = await TestHost.CreateAsync();
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(culture);
+        try
+        {
+            var db = host.NewContext();
+            object Run(bool cache)
+            {
+                var countries = cache ? db.Countries : db.Countries.BypassLookupCache();
+                return string.Join(";", new object[]
+                {
+                    countries.Count(c => c.Name.ToUpper().Contains("I")),
+                    countries.Count(c => c.Code.ToLower() == "tr"),
+                    countries.Count(c => c.Name.ToLower().StartsWith("t")),
+                    countries.Count(c => c.Name.EndsWith("e")),
+                    countries.Count(c => string.Compare(c.Code, "G") > 0),
+                    countries.Count(c => c.Code.CompareTo("G") < 0),
+                    string.Join(",", countries.OrderBy(c => c.Id).Select(c => c.Name.IndexOf("a"))),
+                });
+            }
+
+            host.Commands.Clear();
+            var cached = Run(cache: true);
+            Assert.Equal(0, host.Commands.Count);
+            Assert.Equal(Run(cache: false), cached);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     [Fact]
     public async Task Async_enumeration_of_cached_rows_honors_WithCancellation()
     {
@@ -306,5 +344,48 @@ public sealed class QueryInterceptionTests
         host.Commands.Clear();
         Assert.Equal(2, host.NewContext().Regions.Count());
         Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
+    public async Task A_table_that_grows_past_MaxRowCount_while_it_loads_is_not_cached()
+    {
+        // Rows are added right after the load counted three: the read must notice the fourth and stop.
+        var grower = new GrowAfterCount();
+        await using var host = await TestHost.CreateAsync(o => o.MaxRowCount = 3, load: false, extraInterceptor: grower);
+        grower.ConnectionString = host.ConnectionString;
+        await host.Loader.LoadAllAsync<TestDbContext>(Ct);
+
+        host.Commands.Clear();
+        Assert.Equal(5, host.NewContext().Countries.Count());
+        Assert.NotEqual(0, host.Commands.Count);
+    }
+
+    private sealed class GrowAfterCount : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _grown;
+
+        public string? ConnectionString { get; set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            // The load's second command reads the rows; the first one counted them.
+            if (ConnectionString is not null
+                && command.CommandText.Contains("FROM \"Countries\"", StringComparison.Ordinal)
+                && !command.CommandText.Contains("COUNT", StringComparison.Ordinal)
+                && Interlocked.Exchange(ref _grown, 1) == 0)
+            {
+                await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(ConnectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var insert = connection.CreateCommand();
+                insert.CommandText = "INSERT INTO Countries (Id, Code, Name) VALUES (4, 'DE', 'Germany'), (5, 'IT', 'Italy')";
+                await insert.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            return result;
+        }
     }
 }

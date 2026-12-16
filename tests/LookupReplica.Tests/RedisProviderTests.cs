@@ -18,6 +18,19 @@ public class Fee
     public string Currency { get; }
 }
 
+/// <summary>A type a forged payload might name. Its field initializer would count an instance created by deserialization.</summary>
+public sealed class Gadget
+{
+    public static int Created;
+#pragma warning disable CS0649, CS0169
+    private readonly string? _command;
+#pragma warning restore CS0649, CS0169
+
+    private Gadget() => Interlocked.Increment(ref Created);
+
+    ~Gadget() => Interlocked.Increment(ref Created);
+}
+
 /// <summary>An entity written in a domain-driven style: no public setters and no parameterless constructor.</summary>
 public class DomainCountry
 {
@@ -68,6 +81,82 @@ public sealed class RedisProviderTests
 {
     private const string Key = "lookupreplica:test:DomainCountry";
 
+    static RedisProviderTests()
+    {
+        // These tests use the provider without an EF Core model; an application registers its lookup types
+        // when LookupReplica first reads its model.
+        LookupReplica.Internal.LookupEntityTypes.Register(typeof(DomainCountry), [typeof(DomainCountry), typeof(DomainIsland)]);
+    }
+
+    [Theory]
+    [InlineData("System.Object, System.Private.CoreLib", "LookupReplica.Tests.Gadget, LookupReplica.Tests")]
+    [InlineData("LookupReplica.Tests.DomainCountry, LookupReplica.Tests", "LookupReplica.Tests.Gadget, LookupReplica.Tests")]
+    [InlineData("LookupReplica.Tests.Gadget, LookupReplica.Tests", "LookupReplica.Tests.Gadget, LookupReplica.Tests")]
+    public void A_payload_cannot_create_a_type_that_is_not_a_lookup_row(string entityType, string rowType)
+    {
+        var redis = new FakeRedis();
+        using var provider = Provider(redis, LookupCacheMode.Distributed);
+        redis.Store[Key] = $$$"""
+            {"Format":2,"EntityType":"{{{entityType}}}","LoadedAt":"2026-01-01T00:00:00+00:00","Source":null,"Items":"x",
+             "Rows":[{"t":0,"v":{"_command":"attacker"}}],"Types":["{{{rowType}}}"]}
+            """;
+
+        Assert.Null(provider.Get(Key));
+        Assert.Equal(0, Gadget.Created);
+    }
+
+    [Fact]
+    public async Task Distributed_reads_fetch_the_whole_snapshot_only_when_its_version_changes()
+    {
+        var redis = new FakeRedis();
+        using var writer = Provider(redis, LookupCacheMode.Distributed);
+        using var reader = Provider(redis, LookupCacheMode.Distributed);
+        writer.Set(Key, Snapshot("OLD"));
+
+        Assert.Equal("OLD", Code(reader.Get(Key)));
+        Assert.Equal("OLD", Code(reader.Get(Key)));
+        Assert.Equal("OLD", Code(await reader.GetAsync(Key, TestHost.Ct)));
+        Assert.Equal(1, redis.FullReads);
+
+        writer.Set(Key, Snapshot("NEW"));
+        Assert.Equal("NEW", Code(await reader.GetAsync(Key, TestHost.Ct)));
+        Assert.Equal("NEW", Code(reader.Get(Key)));
+        Assert.Equal(2, redis.FullReads);
+
+        writer.Remove(Key);
+        Assert.Null(reader.Get(Key));
+    }
+
+    [Fact]
+    public void A_payload_without_a_version_is_read_every_time()
+    {
+        var redis = new FakeRedis();
+        using var writer = Provider(redis, LookupCacheMode.Distributed);
+        using var reader = Provider(redis, LookupCacheMode.Distributed);
+        writer.Set(Key, Snapshot("OLD"));
+
+        // As an older version of LookupReplica writes it: the same JSON without the leading version.
+        var payload = redis.Store[Key];
+        redis.Store[Key] = "{" + payload[(payload.IndexOf(',', StringComparison.Ordinal) + 1)..];
+
+        Assert.Equal("OLD", Code(reader.Get(Key)));
+        Assert.Equal("OLD", Code(reader.Get(Key)));
+        Assert.Equal(2, redis.FullReads);
+    }
+
+    [Fact]
+    public void A_snapshot_written_by_another_build_of_the_application_still_resolves()
+    {
+        var redis = new FakeRedis();
+        using var provider = Provider(redis, LookupCacheMode.Distributed);
+        provider.Set(Key, Snapshot("TR"));
+        redis.Store[Key] = redis.Store[Key].Replace(
+            typeof(DomainCountry).Assembly.GetName().Version!.ToString(), "99.0.0.0", StringComparison.Ordinal);
+
+        Assert.Contains("99.0.0.0", redis.Store[Key], StringComparison.Ordinal);
+        Assert.Equal("TR", Code(provider.Get(Key)));
+    }
+
     [Fact]
     public void Rows_round_trip_with_private_state_and_derived_types()
     {
@@ -102,7 +191,7 @@ public sealed class RedisProviderTests
     public void A_snapshot_written_by_an_older_version_is_treated_as_missing()
     {
         var redis = new FakeRedis();
-        redis.Store[Key] = $$"""{"EntityType":"{{typeof(DomainCountry).AssemblyQualifiedName}}","Items":[{"Id":1}]}""";
+        redis.Store[Key] = $$$"""{"EntityType":"{{typeof(DomainCountry).AssemblyQualifiedName}}","Items":[{"Id":1}]}""";
         using var provider = Provider(redis, LookupCacheMode.Distributed);
 
         Assert.Null(provider.Get(Key));
@@ -239,6 +328,22 @@ public sealed class FakeRedis
 
     public bool FailSubscriptions { get; set; }
 
+    /// <summary>How many times a whole value was read.</summary>
+    public int FullReads => Volatile.Read(ref _fullReads);
+
+    private int _fullReads;
+
+    private RedisValue GetRange(string key, long start, long end)
+    {
+        // Like GETRANGE on an ASCII value: an empty string for a missing key.
+        if (!Store.TryGetValue(key, out var value) || start >= value.Length)
+        {
+            return string.Empty;
+        }
+
+        return value.Substring((int)start, (int)Math.Min(end, value.Length - 1) - (int)start + 1);
+    }
+
     /// <summary>Runs after a value was read and before it is returned, to simulate what happens meanwhile.</summary>
     public Action<string>? OnStringGet { get; set; }
 
@@ -267,11 +372,18 @@ public sealed class FakeRedis
         {
             nameof(IDatabase.StringGet) => Run(() =>
             {
+                Interlocked.Increment(ref _fullReads);
                 RedisValue read = Store.TryGetValue(key!, out var value) ? value : RedisValue.Null;
                 OnStringGet?.Invoke(key!);
                 return read;
             }),
-            nameof(IDatabase.StringGetAsync) => RunAsync(() => Store.TryGetValue(key!, out var value) ? (RedisValue)value : RedisValue.Null),
+            nameof(IDatabase.StringGetAsync) => RunAsync(() =>
+            {
+                Interlocked.Increment(ref _fullReads);
+                return Store.TryGetValue(key!, out var value) ? (RedisValue)value : RedisValue.Null;
+            }),
+            nameof(IDatabase.StringGetRange) => Run(() => GetRange(key!, (long)args[1]!, (long)args[2]!)),
+            nameof(IDatabase.StringGetRangeAsync) => RunAsync(() => GetRange(key!, (long)args[1]!, (long)args[2]!)),
             nameof(IDatabase.StringSet) => Run(() => { Store[key!] = ((RedisValue)args[1]!).ToString(); return true; }),
             nameof(IDatabase.StringSetAsync) => RunAsync(() => { Store[key!] = ((RedisValue)args[1]!).ToString(); return true; }),
             nameof(IDatabase.KeyDelete) => Run(() => Store.TryRemove(key!, out _)),
