@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using LookupReplica.Internal;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
@@ -13,12 +12,8 @@ namespace LookupReplica;
 /// </summary>
 public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider, ILookupLoadLockProvider, IDisposable
 {
-    private static readonly JsonSerializerOptions SerializerOptions = new()
-    {
-        IncludeFields = true,
-        PropertyNameCaseInsensitive = true,
-        ReferenceHandler = ReferenceHandler.IgnoreCycles,
-    };
+    /// <summary>How long to wait between attempts to remove a key whose write to Redis failed.</summary>
+    private static readonly long RepairIntervalMilliseconds = (long)TimeSpan.FromSeconds(5).TotalMilliseconds;
 
     private const string ReleaseLoadLockScript =
         "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
@@ -30,6 +25,10 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
     private readonly bool _ownsConnection;
     private readonly bool _hybrid;
     private readonly ConcurrentDictionary<string, LookupSnapshot> _local = new(StringComparer.Ordinal);
+
+    // Keys whose last write or removal failed: Redis may still hold an older snapshot under them, so this
+    // instance answers their queries from the database until the key is removed from Redis or written again.
+    private readonly ConcurrentDictionary<string, UnsyncedKey> _unsynced = new(StringComparer.Ordinal);
     private readonly string _channel;
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
     private readonly Action<RedisChannel, RedisValue>? _subscriptionHandler;
@@ -73,11 +72,11 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         _hybrid = options.Mode == LookupCacheMode.Hybrid;
         _channel = $"{options.KeyPrefix}:invalidation";
 
+        _connectionRestoredHandler = OnConnectionRestored;
+        _connection.ConnectionRestored += _connectionRestoredHandler;
         if (_hybrid)
         {
             _subscriptionHandler = OnInvalidation;
-            _connectionRestoredHandler = OnConnectionRestored;
-            _connection.ConnectionRestored += _connectionRestoredHandler;
             _subscriber.Subscribe(RedisChannel.Literal(_channel), _subscriptionHandler);
         }
     }
@@ -87,6 +86,11 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
     {
         ArgumentNullException.ThrowIfNull(key);
         ThrowIfDisposed();
+
+        if (IsUnsynced(key))
+        {
+            return null;
+        }
 
         if (_hybrid && _local.TryGetValue(key, out var local))
         {
@@ -117,6 +121,11 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         ArgumentNullException.ThrowIfNull(key);
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
+
+        if (IsUnsynced(key))
+        {
+            return null;
+        }
 
         if (_hybrid && _local.TryGetValue(key, out var local))
         {
@@ -149,13 +158,26 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         ArgumentNullException.ThrowIfNull(snapshot);
         ThrowIfDisposed();
 
-        var payload = Serialize(snapshot);
-        _database.StringSet(key, payload);
+        var payload = LookupSnapshotSerializer.Serialize(snapshot);
+        _local.TryRemove(key, out _);
+        try
+        {
+            _database.StringSet(key, payload);
+            if (_hybrid)
+            {
+                PublishInvalidation(key);
+            }
+        }
+        catch (Exception exception) when (IsRedisUnavailable(exception))
+        {
+            MarkUnsynced(key);
+            throw;
+        }
 
+        _unsynced.TryRemove(key, out _);
         if (_hybrid)
         {
             _local[key] = snapshot;
-            PublishInvalidation(key);
         }
     }
 
@@ -167,13 +189,26 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
-        var payload = Serialize(snapshot);
-        await _database.StringSetAsync(key, payload).ConfigureAwait(false);
+        var payload = LookupSnapshotSerializer.Serialize(snapshot);
+        _local.TryRemove(key, out _);
+        try
+        {
+            await _database.StringSetAsync(key, payload).ConfigureAwait(false);
+            if (_hybrid)
+            {
+                await PublishInvalidationAsync(key).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) when (IsRedisUnavailable(exception))
+        {
+            MarkUnsynced(key);
+            throw;
+        }
 
+        _unsynced.TryRemove(key, out _);
         if (_hybrid)
         {
             _local[key] = snapshot;
-            await PublishInvalidationAsync(key).ConfigureAwait(false);
         }
     }
 
@@ -183,13 +218,22 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         ArgumentNullException.ThrowIfNull(key);
         ThrowIfDisposed();
 
-        _database.KeyDelete(key);
-
-        if (_hybrid)
+        _local.TryRemove(key, out _);
+        try
         {
-            _local.TryRemove(key, out _);
-            PublishInvalidation(key);
+            _database.KeyDelete(key);
+            if (_hybrid)
+            {
+                PublishInvalidation(key);
+            }
         }
+        catch (Exception exception) when (IsRedisUnavailable(exception))
+        {
+            MarkUnsynced(key);
+            throw;
+        }
+
+        _unsynced.TryRemove(key, out _);
     }
 
     /// <inheritdoc />
@@ -199,13 +243,22 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
-        await _database.KeyDeleteAsync(key).ConfigureAwait(false);
-
-        if (_hybrid)
+        _local.TryRemove(key, out _);
+        try
         {
-            _local.TryRemove(key, out _);
-            await PublishInvalidationAsync(key).ConfigureAwait(false);
+            await _database.KeyDeleteAsync(key).ConfigureAwait(false);
+            if (_hybrid)
+            {
+                await PublishInvalidationAsync(key).ConfigureAwait(false);
+            }
         }
+        catch (Exception exception) when (IsRedisUnavailable(exception))
+        {
+            MarkUnsynced(key);
+            throw;
+        }
+
+        _unsynced.TryRemove(key, out _);
     }
 
     /// <inheritdoc />
@@ -252,13 +305,13 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
             _disposed = true;
         }
 
+        if (_connectionRestoredHandler is not null)
+        {
+            _connection.ConnectionRestored -= _connectionRestoredHandler;
+        }
+
         if (_hybrid)
         {
-            if (_connectionRestoredHandler is not null)
-            {
-                _connection.ConnectionRestored -= _connectionRestoredHandler;
-            }
-
             if (_subscriptionHandler is not null)
             {
                 try
@@ -278,22 +331,6 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         }
     }
 
-    private static string Serialize(LookupSnapshot snapshot)
-    {
-        var typeName = snapshot.EntityType.AssemblyQualifiedName
-            ?? throw new InvalidOperationException($"Lookup entity type {snapshot.EntityType} has no assembly-qualified name.");
-
-        var payload = new SnapshotPayload
-        {
-            EntityType = typeName,
-            LoadedAt = snapshot.LoadedAt,
-            Source = snapshot.Source,
-            Items = JsonSerializer.SerializeToElement(snapshot.Items, snapshot.EntityType.MakeArrayType(), SerializerOptions),
-        };
-
-        return JsonSerializer.Serialize(payload, SerializerOptions);
-    }
-
     private LookupSnapshot? Deserialize(string key, RedisValue value)
     {
         if (value.IsNullOrEmpty)
@@ -301,36 +338,71 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
             return null;
         }
 
+        var snapshot = LookupSnapshotSerializer.Deserialize(value.ToString(), out var problem);
+        if (snapshot is null)
+        {
+            _logger?.LogWarning(
+                "Could not read lookup table snapshot {Key} from Redis ({Problem}); its queries go to the database.",
+                key,
+                problem);
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Whether the last write of <paramref name="key"/> failed. Starts an attempt to remove the key from
+    /// Redis, at most once per interval, so that no instance keeps reading the older snapshot.
+    /// </summary>
+    private bool IsUnsynced(string key)
+    {
+        if (!_unsynced.TryGetValue(key, out var entry))
+        {
+            return false;
+        }
+
+        if (entry.TryClaimRepair())
+        {
+            _ = RepairAsync(key, entry);
+        }
+
+        return true;
+    }
+
+    private void MarkUnsynced(string key)
+    {
+        _local.TryRemove(key, out _);
+        _unsynced[key] = new UnsyncedKey(RepairIntervalMilliseconds);
+        _logger?.LogWarning(
+            "Could not write lookup table {Key} to Redis; this instance sends its queries to the database until the key is removed or written again.",
+            key);
+    }
+
+    /// <summary>
+    /// Removes a key whose write failed, so that every instance stops reading the older snapshot it may
+    /// still hold. If a newer write succeeded meanwhile it is removed too: its queries then go to the
+    /// database until the next load, which is slower but never wrong.
+    /// </summary>
+    private async Task RepairAsync(string key, UnsyncedKey entry)
+    {
         try
         {
-            var payload = JsonSerializer.Deserialize<SnapshotPayload>(value.ToString(), SerializerOptions);
-            if (payload is null || string.IsNullOrEmpty(payload.EntityType))
+            await _database.KeyDeleteAsync(key).ConfigureAwait(false);
+            if (_hybrid)
             {
-                return null;
+                await PublishInvalidationAsync(key).ConfigureAwait(false);
             }
 
-            var entityType = Type.GetType(payload.EntityType, throwOnError: false);
-            if (entityType is null)
+            if (_unsynced.TryRemove(new KeyValuePair<string, UnsyncedKey>(key, entry)))
             {
                 _logger?.LogWarning(
-                    "Could not resolve lookup entity type {EntityType} stored under {Key}; its queries go to the database.",
-                    payload.EntityType,
+                    "Removed lookup table {Key} from Redis after a failed write; its queries go to the database until it is loaded again.",
                     key);
-                return null;
             }
-
-            var items = JsonSerializer.Deserialize(payload.Items, entityType.MakeArrayType(), SerializerOptions) as Array;
-            if (items is null)
-            {
-                return null;
-            }
-
-            return new LookupSnapshot(entityType, items, payload.LoadedAt, payload.Source);
         }
-        catch (Exception exception) when (exception is JsonException or NotSupportedException or ArgumentException)
+        catch (Exception exception) when (IsRedisUnavailable(exception) || exception is ObjectDisposedException)
         {
-            _logger?.LogWarning(exception, "Could not read lookup table snapshot {Key} from Redis; its queries go to the database.", key);
-            return null;
+            _logger?.LogDebug(exception, "Could not remove lookup table {Key} from Redis yet; will try again.", key);
         }
     }
 
@@ -365,6 +437,10 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
     {
         // Invalidations published while the connection was down may have been missed.
         _local.Clear();
+        foreach (var (key, entry) in _unsynced)
+        {
+            _ = RepairAsync(key, entry);
+        }
     }
 
     private static string LoadLockKey(string key) => $"{key}:load-lock";
@@ -434,14 +510,17 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         }
     }
 
-    private sealed class SnapshotPayload
+    /// <summary>A key whose write failed, and when the next attempt to remove it from Redis is due.</summary>
+    private sealed class UnsyncedKey(long intervalMilliseconds)
     {
-        public string EntityType { get; set; } = "";
+        private long _nextRepair = Environment.TickCount64 + intervalMilliseconds;
 
-        public DateTimeOffset LoadedAt { get; set; }
-
-        public string? Source { get; set; }
-
-        public JsonElement Items { get; set; }
+        /// <summary>Returns <see langword="true"/> to one caller once the next attempt is due.</summary>
+        public bool TryClaimRepair()
+        {
+            var due = Interlocked.Read(ref _nextRepair);
+            var now = Environment.TickCount64;
+            return now >= due && Interlocked.CompareExchange(ref _nextRepair, now + intervalMilliseconds, due) == due;
+        }
     }
 }

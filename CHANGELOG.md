@@ -37,3 +37,12 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Queries answered from the cache run through a compiled delegate shared by every query of the same shape, instead of being compiled on every run: about 10 times faster (for example 320 µs → 29 µs for a lookup by code, 645 µs → 54 µs for a join of two lookup tables). Shapes that cannot be compiled this way still run in memory through LINQ to Objects.
+- The Redis provider stores snapshots field by field, private fields included, with the type of each row. Snapshots written in the earlier format are ignored and reloaded.
+
+### Fixed
+
+- A query that meets a null value in memory (a method called on a null string, `.Value` of a null nullable, a left join that reads a missing row) is answered by the database instead of throwing `NullReferenceException`.
+- A change saved inside a `TransactionScope` reloads the cache when the scope commits, also when the context was disposed before it; this used to throw `ObjectDisposedException` from the commit and leave the cache stale.
+- Redis: entities with private setters, private or read-only fields, or no parameterless constructor lost those values, and rows of a derived type came back as the root type.
+- Redis: a failed write or removal no longer leaves the older snapshot in use. The instance answers the table from the database and removes the key once Redis is reachable.
+- A table whose load failed no longer throws a second error when the cache cannot remove it, which could stop the host from starting while Redis was down.

@@ -315,7 +315,12 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 `IConnectionMultiplexer` that you manage. When LookupReplica creates the connection, it disposes it too.
 
 - Snapshots are stored in Redis under the same keys as the in-memory cache (`{KeyPrefix}:{context}:{entity}`),
-  serialized as JSON.
+  serialized as JSON field by field, private fields included. Entities with private setters, without a
+  parameterless constructor or of a derived type come back exactly as they were loaded. A snapshot
+  written by an older version of LookupReplica is ignored, and its queries go to the database until
+  the table is loaded again.
+- If a write to Redis fails, the instance answers that table from the database and removes the key from
+  Redis as soon as it can, so that no instance keeps reading the older snapshot.
 - In `Hybrid` mode, each instance keeps a local copy and invalidates it over the
   `{KeyPrefix}:invalidation` pub/sub channel when another instance saves or removes a table. The next
   query reloads the snapshot from Redis.
@@ -332,6 +337,10 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
   instances; changing one without saving changes what other queries see. Set
   `CloneReturnedEntities = true` if callers need to change returned entities; each query then gets
   its own copies, including owned objects and collections.
+- **Null values follow the database.** SQL carries a null through an expression where LINQ to Objects
+  throws: a method called on a null string, `.Value` of a null nullable, or a left join that reads a
+  missing row. A query that meets such a value in memory is answered by the database, so its result is
+  the database's. Check for null first (`c.Note != null && c.Note.Contains("x")`) to keep it in the cache.
 - **String comparison and ordering follow .NET, not the database.** `c.Code == "tr"` is case-sensitive in
   memory while a SQL Server collation may ignore case, and `OrderBy(c => c.Name)` sorts with the current
   culture rather than the column's collation.

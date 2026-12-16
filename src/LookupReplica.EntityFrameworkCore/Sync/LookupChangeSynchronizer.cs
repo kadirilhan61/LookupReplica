@@ -98,6 +98,9 @@ internal static class LookupChangeSynchronizer
         if (Transaction.Current is { } ambient)
         {
             var changed = tables.ToHashSet(StringComparer.Ordinal);
+
+            // Captured now: the scope usually completes after the context that saved, and its scope, were disposed.
+            var target = DatabaseTarget.Capture(context) with { OpenFromNewScope = true };
             ambient.TransactionCompleted += (_, e) =>
             {
                 if (e.Transaction?.TransactionInformation.Status != TransactionStatus.Committed)
@@ -107,7 +110,7 @@ internal static class LookupChangeSynchronizer
 
                 // The reload must not enlist in the transaction that just completed.
                 using var suppress = new TransactionScope(TransactionScopeOption.Suppress);
-                runtime.Loader.ReloadChanged(context, changed);
+                runtime.Loader.ReloadChanged(target, changed);
             };
             return true;
         }

@@ -32,6 +32,9 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             && m.GetParameters()[1].ParameterType.GetGenericTypeDefinition() == typeof(Expression<>)
             && m.GetParameters()[1].ParameterType.GetGenericArguments()[0].GetGenericArguments().Length == 2);
 
+    private const string NullValueReason =
+        "the query read a null value, which SQL and LINQ to Objects treat differently";
+
     private readonly IQueryCompiler _inner;
     private readonly ICurrentDbContext _currentContext;
     private LookupReplicaRuntime? _runtime;
@@ -62,39 +65,44 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
     public TResult Execute<TResult>(Expression query)
     {
         var plan = Plan(query, typeof(TResult), async: false);
+        Activity? activity = null;
         if (plan.CacheQuery is not null)
         {
-            using var activity = LookupReplicaTelemetry.StartQuery(cache: true, plan.QueryTables!);
-            var stopwatch = Stopwatch.StartNew();
+            activity = LookupReplicaTelemetry.StartQuery(cache: true, plan.QueryTables!);
             try
             {
-                return InMemoryQueryExecutor.Execute<TResult>(plan.CacheQuery);
+                if (TryRunCached(plan, activity, static run => InMemoryQueryExecutor.Execute<TResult>(run), out var cached))
+                {
+                    activity?.Dispose();
+                    return cached;
+                }
             }
-            catch (Exception exception)
+            catch
             {
-                activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
+                activity?.Dispose();
                 throw;
             }
-            finally
-            {
-                LookupReplicaTelemetry.RecordCacheQuery(plan.QueryTables!, stopwatch.Elapsed);
-            }
+
+            plan = FallBackFromCache(plan, activity);
         }
 
         if (plan.FallbackReason is not null)
         {
-            using var activity = LookupReplicaTelemetry.StartQuery(cache: false, plan.QueryTables!, plan.FallbackReason);
-            try
+            activity ??= LookupReplicaTelemetry.StartQuery(cache: false, plan.QueryTables!, plan.FallbackReason);
+            using (activity)
             {
-                var cached = _inner.Execute<TResult>(query);
-                LookupReplicaTelemetry.RecordDatabaseQuery(plan.QueryTables!, plan.FallbackReason);
-                return cached;
-            }
-            catch (Exception exception)
-            {
-                activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
-                LookupReplicaTelemetry.RecordDatabaseQuery(plan.QueryTables!, plan.FallbackReason);
-                throw;
+                try
+                {
+                    var fromDatabase = _inner.Execute<TResult>(query);
+                    LookupReplicaTelemetry.RecordDatabaseQuery(plan.QueryTables!, plan.FallbackReason);
+                    return fromDatabase;
+                }
+                catch (Exception exception)
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
+                    LookupReplicaTelemetry.RecordDatabaseQuery(plan.QueryTables!, plan.FallbackReason);
+                    throw;
+                }
             }
         }
 
@@ -110,33 +118,35 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
     public TResult ExecuteAsync<TResult>(Expression query, CancellationToken cancellationToken)
     {
         var plan = Plan(query, typeof(TResult), async: true);
+        Activity? activity = null;
         if (plan.CacheQuery is not null)
         {
-            using var activity = LookupReplicaTelemetry.StartQuery(cache: true, plan.QueryTables!);
-            var stopwatch = Stopwatch.StartNew();
+            activity = LookupReplicaTelemetry.StartQuery(cache: true, plan.QueryTables!);
             try
             {
-                return InMemoryQueryExecutor.ExecuteAsync<TResult>(plan.CacheQuery, cancellationToken);
+                if (TryRunCached(plan, activity, run => InMemoryQueryExecutor.ExecuteAsync<TResult>(run, cancellationToken), out var cached))
+                {
+                    activity?.Dispose();
+                    return cached;
+                }
             }
-            catch (Exception exception)
+            catch
             {
-                activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
+                activity?.Dispose();
                 throw;
             }
-            finally
-            {
-                LookupReplicaTelemetry.RecordCacheQuery(plan.QueryTables!, stopwatch.Elapsed);
-            }
+
+            plan = FallBackFromCache(plan, activity);
         }
 
         if (plan.FallbackReason is not null)
         {
-            var activity = LookupReplicaTelemetry.StartQuery(cache: false, plan.QueryTables!, plan.FallbackReason);
+            activity ??= LookupReplicaTelemetry.StartQuery(cache: false, plan.QueryTables!, plan.FallbackReason);
             try
             {
-                var cached = _inner.ExecuteAsync<TResult>(query, cancellationToken);
+                var fromDatabase = _inner.ExecuteAsync<TResult>(query, cancellationToken);
                 LookupReplicaTelemetry.RecordDatabaseQuery(plan.QueryTables!, plan.FallbackReason);
-                if (cached is Task task)
+                if (fromDatabase is Task task)
                 {
                     LookupReplicaTelemetry.CompleteWhenFinished(task, activity);
                 }
@@ -145,7 +155,7 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
                     activity?.Dispose();
                 }
 
-                return cached;
+                return fromDatabase;
             }
             catch (Exception exception)
             {
@@ -185,6 +195,55 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         }
 
         return count;
+    }
+
+    /// <summary>
+    /// Runs the query against the cached rows. Returns <see langword="false"/> when it met a null value
+    /// that LINQ to Objects cannot read but SQL can, for example a method called on a null string; the
+    /// database then answers the query, so the result is the one the database would give.
+    /// </summary>
+    private bool TryRunCached<TResult>(
+        QueryPlan plan,
+        Activity? activity,
+        Func<Func<object?>, TResult> execute,
+        out TResult result)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            result = execute(plan.CacheQuery!);
+        }
+        catch (Exception exception) when (InMemoryQueryExecutor.NeedsDatabase(exception))
+        {
+            result = default!;
+            return false;
+        }
+        catch (Exception exception)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
+            LookupReplicaTelemetry.RecordCacheQuery(plan.QueryTables!, stopwatch.Elapsed);
+            throw;
+        }
+
+        LookupReplicaTelemetry.RecordCacheQuery(plan.QueryTables!, stopwatch.Elapsed);
+        if (Runtime is { } runtime && runtime.QueryLogger.IsEnabled(LogLevel.Debug))
+        {
+            runtime.QueryLogger.LogDebug("Answered from cache: {Tables}", plan.LogTables);
+        }
+
+        return true;
+    }
+
+    private QueryPlan FallBackFromCache(QueryPlan plan, Activity? activity)
+    {
+        activity?.SetTag("lookupreplica.outcome", "database");
+        activity?.SetTag("lookupreplica.reason", NullValueReason);
+        if (Runtime is { } runtime)
+        {
+            LogDatabase(runtime, NullValueReason);
+        }
+
+        return plan with { CacheQuery = null, FallbackReason = NullValueReason };
     }
 
     private QueryPlan Plan(Expression query, Type resultType, bool async)
@@ -267,17 +326,11 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
             sources[entityType] = new LookupQuerySource(rows, entityType.ClrType, filter);
         }
 
-        if (runtime.QueryLogger.IsEnabled(LogLevel.Debug))
-        {
-            runtime.QueryLogger.LogDebug(
-                "Answered from cache: {Tables}",
-                string.Join(", ", analysis.Roots.Keys.Select(e => e.DisplayName())));
-        }
-
         return new QueryPlan(
             Prepare(query, sources),
             null,
-            QueryTables: LookupReplicaTelemetry.JoinTables(analysis.Roots.Keys.Select(static e => e.DisplayName())));
+            QueryTables: LookupReplicaTelemetry.JoinTables(analysis.Roots.Keys.Select(static e => e.DisplayName())),
+            LogTables: string.Join(", ", analysis.Roots.Keys.Select(static e => e.DisplayName())));
     }
 
     private static QueryPlan Fallback(LookupQueryAnalyzer analysis, string reason)
@@ -350,5 +403,6 @@ internal sealed class LookupQueryCompiler : IQueryCompiler
         Func<object?>? CacheQuery,
         IReadOnlyCollection<string>? MutatedTables,
         string? FallbackReason = null,
-        string? QueryTables = null);
+        string? QueryTables = null,
+        string? LogTables = null);
 }

@@ -18,6 +18,13 @@ internal sealed record DatabaseTarget(
     string? ConnectionString)
 {
     /// <summary>
+    /// Open the context to load with from a new dependency injection scope rather than from
+    /// <see cref="Options"/>. Set for reloads that run after the saving context's scope may have been
+    /// disposed: its options can still reference that scope's services.
+    /// </summary>
+    public bool OpenFromNewScope { get; init; }
+
+    /// <summary>
     /// Captures what is needed to open a fresh context against the same database: the context's
     /// options (which include its provider and connection string) and its database identity.
     /// </summary>

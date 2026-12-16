@@ -150,8 +150,15 @@ public sealed class LookupTableLoader
 
     /// <summary>Reloads tables after a change. Never throws: a table that cannot be reloaded is dropped from the cache.</summary>
     internal void ReloadChanged(DbContext context, IReadOnlyCollection<string> tableNames)
+        => ReloadChanged(DatabaseTarget.Capture(context), tableNames);
+
+    /// <summary>
+    /// Reloads tables of <paramref name="target"/> after a change. Takes the target rather than the context
+    /// for reloads that run after the context may have been disposed, such as when a <c>TransactionScope</c> completes.
+    /// Never throws: a table that cannot be reloaded is dropped from the cache.
+    /// </summary>
+    internal void ReloadChanged(DatabaseTarget target, IReadOnlyCollection<string> tableNames)
     {
-        var target = DatabaseTarget.Capture(context);
         try
         {
             LoadForTargetAsync(target, table => tableNames.Contains(table.EntityType.Name), throwOnFailure: false, sync: true, skipIfLoadedByOther: false, default)
@@ -224,16 +231,27 @@ public sealed class LookupTableLoader
         AsyncServiceScope? scope = null;
         try
         {
-            var context = TryCreateContext(target);
+            var context = target.OpenFromNewScope ? null : owned = TryCreateContext(target);
             if (context is null)
             {
                 scope = _scopeFactory.CreateAsyncScope();
-                context = (DbContext)scope.Value.ServiceProvider.GetRequiredService(target.ContextType);
-                ApplyConnectionString(context, target);
-            }
-            else
-            {
-                owned = context;
+                context = (DbContext?)scope.Value.ServiceProvider.GetService(target.ContextType);
+                if (context is null && target.OpenFromNewScope)
+                {
+                    // Not registered for dependency injection: the captured options are all there is.
+                    context = owned = TryCreateContext(target);
+                }
+
+                if (context is null)
+                {
+                    throw new InvalidOperationException(
+                        $"Could not create a context of type {target.ContextType.Name}: register it with AddDbContext.");
+                }
+
+                if (owned is null)
+                {
+                    ApplyConnectionString(context, target);
+                }
             }
 
             if (target.Source is not null && DatabaseIdentity.Of(context) != target.Source)
@@ -416,7 +434,17 @@ public sealed class LookupTableLoader
         catch (Exception exception)
         {
             // A stale snapshot would serve wrong data; without one, queries go to the database.
-            await StoreAsync(key, generation, snapshot: null, sync).ConfigureAwait(false);
+            try
+            {
+                await StoreAsync(key, generation, snapshot: null, sync).ConfigureAwait(false);
+            }
+            catch (Exception removeException)
+            {
+                // The cache itself failed, for example Redis is down. Report the load's own error below;
+                // the Redis provider answers this key from the database until it can remove it.
+                _logger.LogWarning(removeException, "Could not remove lookup table {Table} from the cache after its load failed.", name);
+            }
+
             var outcome = exception is OperationCanceledException ? "canceled" : "failed";
             RecordLoad(activity, name, outcome, rows: null, stopwatch.Elapsed);
             if (throwOnFailure || exception is OperationCanceledException)
