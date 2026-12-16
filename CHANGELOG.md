@@ -46,3 +46,7 @@ All notable changes to this project are documented here. The format follows
 - Redis: entities with private setters, private or read-only fields, or no parameterless constructor lost those values, and rows of a derived type came back as the root type.
 - Redis: a failed write or removal no longer leaves the older snapshot in use. The instance answers the table from the database and removes the key once Redis is reachable.
 - A table whose load failed no longer throws a second error when the cache cannot remove it, which could stop the host from starting while Redis was down.
+- Subqueries between lookup tables that a lambda captures, such as `db.Countries.Where(c => db.Regions.Any(...))`, `from c in db.Countries from r in db.Regions` or a captured query, are answered from the cache, as the README said; they used to go to the database.
+- Redis `Hybrid` mode: a snapshot read from Redis while an invalidation arrived could be kept as the local copy and served after the change. While the invalidation channel is not subscribed, local copies are not used.
+- Redis: the application starts while Redis is down. Connections LookupReplica creates use `AbortOnConnectFail = false` and, unless another backlog policy is set, `BacklogPolicy.FailFast`, so queries go to the database at once instead of waiting.
+- Canceling the load of every table, at startup or for a periodic refresh (for example when the host stops), no longer removes the tables already cached.

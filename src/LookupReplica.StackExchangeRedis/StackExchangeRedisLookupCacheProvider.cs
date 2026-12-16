@@ -36,6 +36,14 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
     private readonly object _gate = new();
     private bool _disposed;
 
+    // Changes whenever local copies are dropped, so that a snapshot read from Redis before an invalidation
+    // arrived is never kept as the local copy afterwards.
+    private long _localGeneration;
+
+    // Local copies are used only while the invalidation channel is subscribed: without it, a change saved
+    // by another instance would go unnoticed.
+    private volatile bool _subscribed;
+
     /// <summary>Creates a provider over an existing Redis connection. The connection is not disposed with the provider.</summary>
     /// <param name="connection">The Redis connection.</param>
     /// <param name="options">The LookupReplica options. <see cref="LookupReplicaOptions.Mode"/> must be Distributed or Hybrid.</param>
@@ -77,7 +85,18 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         if (_hybrid)
         {
             _subscriptionHandler = OnInvalidation;
-            _subscriber.Subscribe(RedisChannel.Literal(_channel), _subscriptionHandler);
+            try
+            {
+                _subscriber.Subscribe(RedisChannel.Literal(_channel), _subscriptionHandler);
+                _subscribed = true;
+            }
+            catch (Exception exception) when (IsRedisUnavailable(exception))
+            {
+                _logger?.LogWarning(
+                    exception,
+                    "Could not subscribe to {Channel}; lookup tables are read from Redis on every query until the connection is restored.",
+                    _channel);
+            }
         }
     }
 
@@ -92,18 +111,20 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
             return null;
         }
 
-        if (_hybrid && _local.TryGetValue(key, out var local))
+        if (_hybrid && _subscribed && _local.TryGetValue(key, out var local))
         {
             return local;
         }
+
+        var generation = Interlocked.Read(ref _localGeneration);
 
         try
         {
             var value = _database.StringGet(key);
             var snapshot = Deserialize(key, value);
-            if (_hybrid && snapshot is not null)
+            if (snapshot is not null)
             {
-                _local[key] = snapshot;
+                KeepLocal(key, snapshot, generation);
             }
 
             return snapshot;
@@ -127,19 +148,21 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
             return null;
         }
 
-        if (_hybrid && _local.TryGetValue(key, out var local))
+        if (_hybrid && _subscribed && _local.TryGetValue(key, out var local))
         {
             return local;
         }
+
+        var generation = Interlocked.Read(ref _localGeneration);
 
         try
         {
             var value = await _database.StringGetAsync(key).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var snapshot = Deserialize(key, value);
-            if (_hybrid && snapshot is not null)
+            if (snapshot is not null)
             {
-                _local[key] = snapshot;
+                KeepLocal(key, snapshot, generation);
             }
 
             return snapshot;
@@ -159,7 +182,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         ThrowIfDisposed();
 
         var payload = LookupSnapshotSerializer.Serialize(snapshot);
-        _local.TryRemove(key, out _);
+        var generation = InvalidateLocal(key);
         try
         {
             _database.StringSet(key, payload);
@@ -175,10 +198,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         }
 
         _unsynced.TryRemove(key, out _);
-        if (_hybrid)
-        {
-            _local[key] = snapshot;
-        }
+        KeepLocal(key, snapshot, generation);
     }
 
     /// <inheritdoc />
@@ -190,7 +210,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         ThrowIfDisposed();
 
         var payload = LookupSnapshotSerializer.Serialize(snapshot);
-        _local.TryRemove(key, out _);
+        var generation = InvalidateLocal(key);
         try
         {
             await _database.StringSetAsync(key, payload).ConfigureAwait(false);
@@ -206,10 +226,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         }
 
         _unsynced.TryRemove(key, out _);
-        if (_hybrid)
-        {
-            _local[key] = snapshot;
-        }
+        KeepLocal(key, snapshot, generation);
     }
 
     /// <inheritdoc />
@@ -218,7 +235,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         ArgumentNullException.ThrowIfNull(key);
         ThrowIfDisposed();
 
-        _local.TryRemove(key, out _);
+        InvalidateLocal(key);
         try
         {
             _database.KeyDelete(key);
@@ -243,7 +260,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
-        _local.TryRemove(key, out _);
+        InvalidateLocal(key);
         try
         {
             await _database.KeyDeleteAsync(key).ConfigureAwait(false);
@@ -350,6 +367,49 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
         return snapshot;
     }
 
+    /// <summary>Drops the local copy of <paramref name="key"/> and returns the generation that follows.</summary>
+    private long InvalidateLocal(string key)
+    {
+        var generation = Interlocked.Increment(ref _localGeneration);
+        _local.TryRemove(key, out _);
+        return generation;
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="snapshot"/> as the local copy in Hybrid mode, unless local copies were dropped
+    /// since <paramref name="generation"/>: an invalidation that arrived meanwhile may be about a newer snapshot.
+    /// </summary>
+    private void KeepLocal(string key, LookupSnapshot snapshot, long generation)
+    {
+        if (!_hybrid || !_subscribed || Interlocked.Read(ref _localGeneration) != generation)
+        {
+            return;
+        }
+
+        _local[key] = snapshot;
+
+        // An invalidation between the check and the store found nothing to remove: undo the store.
+        if (Interlocked.Read(ref _localGeneration) != generation)
+        {
+            _local.TryRemove(new KeyValuePair<string, LookupSnapshot>(key, snapshot));
+        }
+    }
+
+    private async Task SubscribeAsync()
+    {
+        try
+        {
+            await _subscriber.SubscribeAsync(RedisChannel.Literal(_channel), _subscriptionHandler!).ConfigureAwait(false);
+            Interlocked.Increment(ref _localGeneration);
+            _local.Clear();
+            _subscribed = true;
+        }
+        catch (Exception exception) when (IsRedisUnavailable(exception) || exception is ObjectDisposedException)
+        {
+            _logger?.LogDebug(exception, "Could not subscribe to {Channel} yet; will try again when the connection is restored.", _channel);
+        }
+    }
+
     /// <summary>
     /// Whether the last write of <paramref name="key"/> failed. Starts an attempt to remove the key from
     /// Redis, at most once per interval, so that no instance keeps reading the older snapshot.
@@ -371,7 +431,7 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
 
     private void MarkUnsynced(string key)
     {
-        _local.TryRemove(key, out _);
+        InvalidateLocal(key);
         _unsynced[key] = new UnsyncedKey(RepairIntervalMilliseconds);
         _logger?.LogWarning(
             "Could not write lookup table {Key} to Redis; this instance sends its queries to the database until the key is removed or written again.",
@@ -430,13 +490,19 @@ public sealed class StackExchangeRedisLookupCacheProvider : ILookupCacheProvider
             return;
         }
 
-        _local.TryRemove(message[(separator + 1)..], out _);
+        InvalidateLocal(message[(separator + 1)..]);
     }
 
     private void OnConnectionRestored(object? sender, ConnectionFailedEventArgs e)
     {
         // Invalidations published while the connection was down may have been missed.
+        Interlocked.Increment(ref _localGeneration);
         _local.Clear();
+        if (_hybrid && !_subscribed)
+        {
+            _ = SubscribeAsync();
+        }
+
         foreach (var (key, entry) in _unsynced)
         {
             _ = RepairAsync(key, entry);

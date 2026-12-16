@@ -10,6 +10,21 @@ public sealed class PeriodicRefreshTests
     private static CancellationToken Ct => TestHost.Ct;
 
     [Fact]
+    public async Task A_canceled_load_of_every_table_keeps_the_tables_already_cached()
+    {
+        // The host stopping cancels a periodic refresh: the rows it was replacing are still current.
+        await using var host = await TestHost.CreateAsync();
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.Loader.LoadAllAsync<TestDbContext>(canceled.Token));
+
+        host.Commands.Clear();
+        Assert.Equal("Türkiye", host.NewContext().Countries.Single(c => c.Code == "TR").Name);
+        Assert.Equal(0, host.Commands.Count);
+    }
+
+    [Fact]
     public async Task Periodic_refresh_picks_up_changes_made_outside_EF_Core()
     {
         await using var host = await TestHost.CreateAsync(

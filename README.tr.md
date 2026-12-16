@@ -315,6 +315,11 @@ builder.Services.AddLookupReplica<AppDbContext>(options =>
 `UseStackExchangeRedis` bir bağlantı dizesi, `ConfigurationOptions` ya da sizin yönettiğiniz mevcut
 bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluşturursa onu kendisi de dispose eder.
 
+LookupReplica'nın oluşturduğu bağlantı `AbortOnConnectFail = false` ile ve siz başka bir backlog
+politikası ayarlamadıysanız `BacklogPolicy.FailFast` ile açılır. Redis kapalıyken de uygulama açılır;
+sorgular Redis'i beklemeden hemen veritabanına gider. Kendi verdiğiniz bağlantı için de aynı ayarları
+kullanın.
+
 - Snapshot'lar Redis'te bellekteki cache ile aynı anahtarlarda saklanır
   (`{KeyPrefix}:{context}:{entity}`) ve private alanlar dahil alan alan JSON olarak serileştirilir.
   Private setter'ı olan, parametresiz constructor'ı olmayan ya da türetilmiş tipteki entity'ler
@@ -324,7 +329,8 @@ bir `IConnectionMultiplexer` kabul eder. Bağlantıyı LookupReplica oluştururs
   Redis'ten siler; böylece hiçbir instance eski snapshot'ı okumaya devam etmez.
 - `Hybrid` modunda her instance yerel bir kopya tutar; başka bir instance tabloyu kaydettiğinde ya
   da kaldırdığında bu kopya `{KeyPrefix}:invalidation` pub/sub kanalıyla geçersiz kılınır. Bir
-  sonraki sorgu snapshot'ı Redis'ten yeniden okur.
+  sonraki sorgu snapshot'ı Redis'ten yeniden okur. Kanala abone olunana kadar, örneğin startup'ta
+  Redis kapalıysa, instance `Distributed` modundaki gibi her sorguda Redis'ten okur.
 - Farklı bir `KeyPrefix` hem anahtarları hem pub/sub kanalını izole eder; böylece birden fazla
   uygulama aynı Redis sunucusunu paylaşabilir.
 - Birden fazla instance aynı tabloyu startup'ta yüklerken Redis kilidi (`{key}:load-lock`) yalnızca bir
