@@ -10,12 +10,17 @@ testlerde yer alır.
 | Bölüm | Ne gösterir |
 |---|---|
 | **Is the cache in sync with the database?** | Her lookup tablosu için bir kart: veritabanındaki ve cache'teki satır sayısı, son yükleme saati ve tablonun senkron olup olmadığı. Sağdaki **Reload cache from database** butonu tüm tabloları yeniden yükler. |
-| **Countries** | Her ülke için **Name in database** ve **Name in cache** yan yana, ayrıca bir **Sync** etiketi. Satır içinde Rename, Rename outside EF ve Delete butonları var. |
-| **What just happened** | Son işlemin adım adım açıklaması: veritabanına ne gitti, cache ne yaptı. |
-| **Run a query** | Her buton uygulamada bir EF Core sorgusu çalıştırır. Yanındaki etiket sorgunun nereden yanıtlanması gerektiğini söyler. |
+| **Countries** | Her ülke için **Name in database** ve **Name in cache** yan yana, ayrıca bir **Sync** etiketi. Satır içinde Rename, Rename outside EF ve Delete butonları var. Dar ekranda Region ve Currency sütunları gizlenir. |
+| **What just happened** | Son işlemin adım adım açıklaması: veritabanına ne gitti, cache ne yaptı. Geniş ekranda sağ sütundadır ve sayfa kaydırılınca da görünür kalır. |
+| **Run a query** | Her buton uygulamada bir EF Core sorgusu çalıştırır. Yanındaki kesik çizgili **expect: …** etiketi sorgunun nereden yanıtlanması *gerektiğini* söyler; gerçekte ne olduğu "What just happened" kartında görünür. |
 | **Other lookup tables** | Region, Currency ve Status tabloları, satır bazında senkron durumuyla. Status'ün query filter'ı vardır; sorgusu yalnızca `Active` satırını döndürür ama cache tüm tabloyu tutar. |
-| **Activity** | Yaptığınız işlemler, en yenisi üstte, her birinde LookupReplica'nın yaptıkları. |
-| **LookupReplica log since start** | Açılır bölüm: uygulama başladığından beri yazılan tüm LookupReplica satırları. |
+| **Activity** | Yaptığınız işlemler, en yenisi üstte, her birinde LookupReplica'nın yaptıkları. "What just happened" kartının altındadır. |
+| **LookupReplica log since start** | Açılır bölüm: uygulama başladığından beri yazılan LookupReplica satırları, en yenisi üstte. Sayfanın her işlemden sonra yaptığı senkron kontrolü loga yazılmaz. |
+
+"What just happened" kartı o an ekranda değilse (dar ekran ya da sayfa aşağı kaydırılmışsa) sağ altta
+kısa bir bildirim çıkar: işlemin adı ve etiketleri. **Show details** kartın kendisine götürür. Bir istek
+sürerken butonlar soluklaşır ve tıklamayı almaz; aynı işlem iki kez çalışmaz. Uygulamaya
+ulaşılamazsa sayfanın üstünde kırmızı bir uyarı ve **Try again** butonu çıkar.
 
 Etiketler:
 

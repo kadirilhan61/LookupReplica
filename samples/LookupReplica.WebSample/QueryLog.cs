@@ -12,9 +12,25 @@ public sealed class QueryLog
 {
     private const int Capacity = 200;
     private static readonly AsyncLocal<List<string>?> CurrentRequest = new();
+    private static readonly AsyncLocal<bool> Inspecting = new();
     private readonly ConcurrentQueue<LogEntry> _recent = new();
 
     public static void BeginRequest() => CurrentRequest.Value = [];
+
+    /// <summary>
+    /// Leaves out the lines written until the returned scope is disposed. The page's own checks
+    /// (comparing each table in the database with the cache) use it, so they do not crowd the log.
+    /// </summary>
+    public static IDisposable Quiet()
+    {
+        Inspecting.Value = true;
+        return new QuietScope();
+    }
+
+    private sealed class QuietScope : IDisposable
+    {
+        public void Dispose() => Inspecting.Value = false;
+    }
 
     public static IReadOnlyList<string> RequestEntries()
     {
@@ -34,6 +50,11 @@ public sealed class QueryLog
 
     public void Add(string message)
     {
+        if (Inspecting.Value)
+        {
+            return;
+        }
+
         _recent.Enqueue(new LogEntry(DateTimeOffset.Now, message));
         while (_recent.Count > Capacity)
         {
