@@ -12,6 +12,9 @@ namespace LookupReplica.Internal;
 /// Writes lookup snapshots to JSON and reads them back field by field, private fields included, so that a
 /// row comes back exactly as EF Core materialized it. Private setters, read-only fields, constructors
 /// without a parameterless overload and the derived types of an inheritance hierarchy all round-trip.
+/// Type names in a payload are resolved only against the lookup tables of the EF Core models in this
+/// process (<see cref="LookupEntityTypes"/>), never with <see cref="Type.GetType(string)"/>: whoever can
+/// write to Redis cannot make the application create instances of other types.
 /// </summary>
 internal static class LookupSnapshotSerializer
 {
@@ -22,6 +25,16 @@ internal static class LookupSnapshotSerializer
     // send the query to the database, instead of reading rows whose values are all missing.
     private const string LegacyItemsMarker = "lookupreplica-format-2";
 
+    // A payload starts with {"Version":"<32 hex digits>", so that a reader can fetch its version with a
+    // GETRANGE of a few bytes and keep using its local copy while the version is unchanged.
+    private const string VersionPrefix = "{\"Version\":\"";
+
+    /// <summary>The length of a payload version: a GUID in "N" format.</summary>
+    internal const int VersionLength = 32;
+
+    /// <summary>The offset of the version in a payload.</summary>
+    internal static int VersionOffset => VersionPrefix.Length;
+
     private static readonly JsonSerializerOptions Options = new()
     {
         Converters = { new FieldwiseConverterFactory() },
@@ -30,10 +43,43 @@ internal static class LookupSnapshotSerializer
     [ThreadStatic]
     private static HashSet<object>? _writePath;
 
-    /// <summary>Serializes <paramref name="snapshot"/>.</summary>
-    /// <exception cref="NotSupportedException">A row holds a value that cannot be stored faithfully.</exception>
-    public static string Serialize(LookupSnapshot snapshot)
+    /// <summary>Creates a new payload version.</summary>
+    public static string NewVersion() => Guid.NewGuid().ToString("N");
+
+    /// <summary>
+    /// Reads the version at the start of a payload, or of the few bytes a GETRANGE returned from
+    /// <see cref="VersionOffset"/>; <see langword="null"/> when it has none, for example when an older
+    /// version of LookupReplica wrote it.
+    /// </summary>
+    public static string? ReadVersion(string? payload, bool isRange = false)
     {
+        if (payload is null)
+        {
+            return null;
+        }
+
+        if (!isRange)
+        {
+            if (!payload.StartsWith(VersionPrefix, StringComparison.Ordinal) || payload.Length < VersionOffset + VersionLength)
+            {
+                return null;
+            }
+
+            payload = payload.Substring(VersionOffset, VersionLength);
+        }
+
+        return payload.Length == VersionLength && payload.All(char.IsAsciiHexDigitLower) ? payload : null;
+    }
+
+    /// <summary>Serializes <paramref name="snapshot"/> under <paramref name="version"/>.</summary>
+    /// <exception cref="NotSupportedException">A row holds a value that cannot be stored faithfully.</exception>
+    public static string Serialize(LookupSnapshot snapshot, string version)
+    {
+        if (ReadVersion(version, isRange: true) is null)
+        {
+            throw new ArgumentException("A payload version is 32 lowercase hex digits.", nameof(version));
+        }
+
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
@@ -41,6 +87,7 @@ internal static class LookupSnapshotSerializer
             var typeIndexes = new Dictionary<Type, int>();
 
             writer.WriteStartObject();
+            writer.WriteString("Version", version);
             writer.WriteNumber("Format", Format);
             writer.WriteString("EntityType", TypeName(snapshot.EntityType));
             writer.WriteString("LoadedAt", snapshot.LoadedAt);
@@ -104,20 +151,21 @@ internal static class LookupSnapshotSerializer
                 return null;
             }
 
-            var entityType = ResolveType(root.GetProperty("EntityType").GetString());
+            var entityTypeName = root.GetProperty("EntityType").GetString();
+            var entityType = LookupEntityTypes.FindRoot(entityTypeName);
             if (entityType is null)
             {
-                problem = "its entity type could not be resolved";
+                problem = $"its entity type {entityTypeName} is not a lookup table of this application";
                 return null;
             }
 
             var types = new List<Type>();
             foreach (var name in root.GetProperty("Types").EnumerateArray())
             {
-                var type = ResolveType(name.GetString());
-                if (type is null || !entityType.IsAssignableFrom(type))
+                var type = LookupEntityTypes.FindRow(entityType, name.GetString());
+                if (type is null)
                 {
-                    problem = $"its row type {name.GetString()} could not be resolved";
+                    problem = $"its row type {name.GetString()} is not a row type of lookup table {entityType}";
                     return null;
                 }
 
@@ -171,9 +219,6 @@ internal static class LookupSnapshotSerializer
     private static string TypeName(Type type)
         => type.AssemblyQualifiedName
             ?? throw new NotSupportedException($"Lookup entity type {type} has no assembly-qualified name.");
-
-    private static Type? ResolveType(string? name)
-        => string.IsNullOrEmpty(name) ? null : Type.GetType(name, throwOnError: false);
 
     /// <summary>Whether values of <paramref name="type"/> are stored field by field rather than by System.Text.Json's defaults.</summary>
     private static bool IsStoredByFields(Type type)

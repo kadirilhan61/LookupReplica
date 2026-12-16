@@ -41,6 +41,35 @@ public class OwnedLookupContext(DbContextOptions<OwnedLookupContext> options) : 
     }
 }
 
+public class ShelfPrice
+{
+    public decimal Amount { get; set; }
+
+    public string Currency { get; set; } = "";
+}
+
+[LookupTable]
+public class Shelf
+{
+    public int Id { get; set; }
+
+    public List<string> Labels { get; set; } = [];
+
+    public int[] Sizes { get; set; } = [];
+
+    public byte[] Checksum { get; set; } = [];
+
+    public ShelfPrice Price { get; set; } = new();
+}
+
+public class ShelfContext(DbContextOptions<ShelfContext> options) : DbContext(options)
+{
+    public DbSet<Shelf> Shelves => Set<Shelf>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+        => modelBuilder.Entity<Shelf>().ComplexProperty(s => s.Price);
+}
+
 public sealed class CloningTests
 {
     private static CancellationToken Ct => TestHost.Ct;
@@ -138,6 +167,62 @@ public sealed class CloningTests
             Assert.Equal("Main", second.Name);
             Assert.Equal("Istanbul", second.Address!.City);
             Assert.Equal("Cold", second.Tags[0].Label);
+        }
+
+        Assert.Equal(0, commands.Count);
+    }
+
+    [Fact]
+    public async Task Cloned_entities_copy_primitive_collections_arrays_and_complex_types()
+    {
+        var connectionString = $"Data Source=shelves-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var keepAlive = new SqliteConnection(connectionString);
+        await keepAlive.OpenAsync(Ct);
+        await using (var seed = new ShelfContext(new DbContextOptionsBuilder<ShelfContext>().UseSqlite(connectionString).Options))
+        {
+            await seed.Database.EnsureCreatedAsync(Ct);
+            seed.Shelves.Add(new Shelf
+            {
+                Id = 1,
+                Labels = ["a"],
+                Sizes = [1, 2],
+                Checksum = [7],
+                Price = new ShelfPrice { Amount = 10, Currency = "EUR" },
+            });
+            await seed.SaveChangesAsync(Ct);
+        }
+
+        var commands = new CommandRecorder();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(commands);
+        services.AddDbContext<ShelfContext>((sp, o) => o
+            .UseSqlite(connectionString)
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .UseLookupReplica()
+            .AddInterceptors(sp.GetRequiredService<CommandRecorder>()));
+        services.AddLookupReplica<ShelfContext>(o => o.CloneReturnedEntities = true);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<LookupTableLoader>().LoadAllAsync<ShelfContext>(Ct);
+        commands.Clear();
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var first = scope.ServiceProvider.GetRequiredService<ShelfContext>().Shelves.Single();
+            first.Labels.Add("changed");
+            first.Sizes[0] = 99;
+            first.Checksum[0] = 99;
+            first.Price.Amount = 99;
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var second = scope.ServiceProvider.GetRequiredService<ShelfContext>().Shelves.Single();
+            Assert.Equal(["a"], second.Labels);
+            Assert.Equal([1, 2], second.Sizes);
+            Assert.Equal([7], second.Checksum);
+            Assert.Equal(10, second.Price.Amount);
+            Assert.Equal("EUR", second.Price.Currency);
         }
 
         Assert.Equal(0, commands.Count);

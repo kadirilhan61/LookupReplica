@@ -20,6 +20,11 @@ builder.Logging.AddProvider(new QueryLogProvider(queryLog));
 builder.Logging.AddFilter("LookupReplica", LogLevel.Debug);
 builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning);
 
+// Navigations are never loaded in this sample (a country's Region is null), so leave nulls out
+// of the JSON rather than show "region": null next to a regionId.
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull);
+
 builder.Services.AddDbContext<ShopDbContext>(options => options
     .UseInMemoryDatabase(SeedData.DatabaseName, SeedData.Root)
     // Recommended with LookupReplica: entities from the cache cannot be tracked, so a tracking
@@ -178,7 +183,9 @@ api.MapPost("/cache/reload", async (LookupTableLoader loader) =>
 // ---- Inspection ------------------------------------------------------------------------------
 
 api.MapGet("/cache", (ShopDbContext db, ILookupCacheProvider cache, LookupReplicaOptions options) =>
-    Reply(db.Model.GetEntityTypes()
+{
+    using var quiet = QueryLog.Quiet();
+    return Reply(db.Model.GetEntityTypes()
         .Where(e => e.BaseType is null && e.IsLookupTable())
         .OrderBy(e => e.ClrType.Name)
         .Select(e =>
@@ -195,17 +202,22 @@ api.MapGet("/cache", (ShopDbContext db, ILookupCacheProvider cache, LookupReplic
                 rows = snapshot?.Items,
             };
         })
-        .ToList()));
+        .ToList());
+});
 
 // Every lookup table compared row by row: in the database, in the cache, and whether they match.
+// The page calls this after every action; its queries are left out of the log.
 api.MapGet("/status", async (ShopDbContext db, ILookupCacheProvider cache, LookupReplicaOptions options) =>
-    Reply(new[]
+{
+    using var quiet = QueryLog.Quiet();
+    return Reply(new[]
     {
         await TableStatus.ForAsync(db.Countries, db, cache, options),
         await TableStatus.ForAsync(db.Regions, db, cache, options),
         await TableStatus.ForAsync(db.Currencies, db, cache, options),
         await TableStatus.ForAsync(db.Statuses, db, cache, options),
-    }));
+    });
+});
 
 api.MapGet("/log", (QueryLog log) => Results.Ok(log.Recent));
 

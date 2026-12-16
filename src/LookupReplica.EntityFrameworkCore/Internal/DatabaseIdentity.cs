@@ -48,7 +48,14 @@ internal sealed record DatabaseTarget(
 
 internal static class DatabaseIdentity
 {
-    private static readonly ConditionalWeakTable<string, string> Hashes = new();
+    // Keyed by value: an application that builds each tenant's connection string per context would miss
+    // a cache keyed by string instance and parse and hash it on every query. Bounded, because the set of
+    // connection strings an application uses could grow without end.
+    private const int MaxCachedHashes = 4096;
+    private static readonly ConcurrentDictionary<string, string> Hashes = new(StringComparer.Ordinal);
+
+    /// <summary>Whether the identity of a connection string equal to <paramref name="connectionString"/> is cached.</summary>
+    internal static bool IsCached(string connectionString) => Hashes.ContainsKey(connectionString);
 
     // The EF Core InMemory provider is found by its options rather than referenced, so that LookupReplica
     // does not depend on it: a database there is named by StoreName within a DatabaseRoot.
@@ -68,9 +75,24 @@ internal static class DatabaseIdentity
         }
 
         var connectionString = context.Database.GetConnectionString();
-        return string.IsNullOrEmpty(connectionString)
-            ? null
-            : Hashes.GetValue(connectionString, static value => Hash(value));
+        if (string.IsNullOrEmpty(connectionString))
+        {
+            return null;
+        }
+
+        if (Hashes.TryGetValue(connectionString, out var hash))
+        {
+            return hash;
+        }
+
+        hash = Hash(connectionString);
+        if (Hashes.Count >= MaxCachedHashes)
+        {
+            Hashes.Clear();
+        }
+
+        Hashes[connectionString] = hash;
+        return hash;
     }
 
     private static string? OfNonRelational(DbContext context)

@@ -10,6 +10,22 @@ public sealed class InMemoryProviderTests
     private static CancellationToken Ct => TestHost.Ct;
 
     [Fact]
+    public void A_connection_string_built_per_context_is_hashed_once()
+    {
+        // Each tenant's connection string is often built anew for every context: equal strings must share one identity.
+        var unique = Guid.NewGuid().ToString("N");
+        string Build() => string.Concat("Data Source=", unique, ";Mode=Memory;Cache=Shared");
+        using var first = new TestDbContext(new DbContextOptionsBuilder<TestDbContext>().UseSqlite(Build()).Options);
+        using var second = new TestDbContext(new DbContextOptionsBuilder<TestDbContext>().UseSqlite(Build()).Options);
+        Assert.NotSame(first.Database.GetConnectionString(), second.Database.GetConnectionString());
+
+        var identity = LookupReplica.Internal.DatabaseIdentity.Of(first);
+
+        Assert.True(LookupReplica.Internal.DatabaseIdentity.IsCached(Build()));
+        Assert.Equal(identity, LookupReplica.Internal.DatabaseIdentity.Of(second));
+    }
+
+    [Fact]
     public async Task InMemory_databases_with_different_names_or_roots_have_their_own_cache()
     {
         var root = new InMemoryDatabaseRoot();

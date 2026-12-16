@@ -663,9 +663,35 @@ public sealed class LookupTableLoader
             return null;
         }
 
-        // Rows added between the count and the read must not lift the table over the limit.
-        var rows = sync ? query.ToArray() : await query.ToArrayAsync(cancellationToken).ConfigureAwait(false);
-        return rows.Length > maxRowCount ? null : rows;
+        // Rows added between the count and the read must not lift the table over the limit, nor make this
+        // read the whole of a table that grew meanwhile: reading stops at the first row past the limit.
+        var rows = new List<TEntity>(count);
+        if (sync)
+        {
+            foreach (var row in query)
+            {
+                if (rows.Count == maxRowCount)
+                {
+                    return null;
+                }
+
+                rows.Add(row);
+            }
+        }
+        else
+        {
+            await foreach (var row in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                if (rows.Count == maxRowCount)
+                {
+                    return null;
+                }
+
+                rows.Add(row);
+            }
+        }
+
+        return rows.ToArray();
     }
 
     private sealed class KeyState

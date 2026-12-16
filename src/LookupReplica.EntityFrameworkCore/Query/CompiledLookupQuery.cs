@@ -226,6 +226,11 @@ internal sealed class CompiledLookupQuery
                 return Visit(node.Arguments[0]);
             }
 
+            if (CultureInvariant.Rewrite(node) is { } invariant)
+            {
+                return base.VisitMethodCall(invariant);
+            }
+
             if (method.DeclaringType != typeof(Queryable))
             {
                 return base.VisitMethodCall(node);
@@ -261,6 +266,70 @@ internal sealed class CompiledLookupQuery
             Parameters.Add(parameter);
             Values.Add(value);
             return parameter;
+        }
+    }
+
+    /// <summary>
+    /// Replaces string and char methods that depend on the current culture with their invariant or
+    /// ordinal counterparts. A database applies the same rules whatever the server's culture, so for
+    /// example <c>Name.ToUpper()</c> on a server running with tr-TR must not turn "i" into "İ" in memory
+    /// when the database turns it into "I".
+    /// </summary>
+    private static class CultureInvariant
+    {
+        private static readonly Dictionary<MethodInfo, MethodInfo> Instance = new()
+        {
+            [typeof(string).GetMethod(nameof(string.ToUpper), Type.EmptyTypes)!] = typeof(string).GetMethod(nameof(string.ToUpperInvariant), Type.EmptyTypes)!,
+            [typeof(string).GetMethod(nameof(string.ToLower), Type.EmptyTypes)!] = typeof(string).GetMethod(nameof(string.ToLowerInvariant), Type.EmptyTypes)!,
+        };
+
+        private static readonly Dictionary<MethodInfo, MethodInfo> Static = new()
+        {
+            [typeof(char).GetMethod(nameof(char.ToUpper), [typeof(char)])!] = typeof(char).GetMethod(nameof(char.ToUpperInvariant), [typeof(char)])!,
+            [typeof(char).GetMethod(nameof(char.ToLower), [typeof(char)])!] = typeof(char).GetMethod(nameof(char.ToLowerInvariant), [typeof(char)])!,
+            [typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])!] = typeof(string).GetMethod(nameof(string.CompareOrdinal), [typeof(string), typeof(string)])!,
+        };
+
+        // Culture-sensitive overloads that gain a StringComparison.Ordinal argument.
+        private static readonly Dictionary<MethodInfo, MethodInfo> Ordinal = new()
+        {
+            [typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])!] = typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string), typeof(StringComparison)])!,
+            [typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string)])!] = typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string), typeof(StringComparison)])!,
+            [typeof(string).GetMethod(nameof(string.IndexOf), [typeof(string)])!] = typeof(string).GetMethod(nameof(string.IndexOf), [typeof(string), typeof(StringComparison)])!,
+            [typeof(string).GetMethod(nameof(string.IndexOf), [typeof(string), typeof(int)])!] = typeof(string).GetMethod(nameof(string.IndexOf), [typeof(string), typeof(int), typeof(StringComparison)])!,
+        };
+
+        private static readonly MethodInfo CompareTo = typeof(string).GetMethod(nameof(string.CompareTo), [typeof(string)])!;
+
+        public static MethodCallExpression? Rewrite(MethodCallExpression node)
+        {
+            var method = node.Method;
+            if (method.DeclaringType != typeof(string) && method.DeclaringType != typeof(char))
+            {
+                return null;
+            }
+
+            if (Instance.TryGetValue(method, out var replacement))
+            {
+                return Expression.Call(node.Object, replacement);
+            }
+
+            if (Static.TryGetValue(method, out replacement))
+            {
+                return Expression.Call(replacement, node.Arguments);
+            }
+
+            if (Ordinal.TryGetValue(method, out replacement))
+            {
+                return Expression.Call(node.Object, replacement, [.. node.Arguments, Expression.Constant(StringComparison.Ordinal)]);
+            }
+
+            if (method == CompareTo)
+            {
+                return Expression.Call(Static[typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])!], node.Object!, node.Arguments[0]);
+            }
+
+            return null;
         }
     }
 }

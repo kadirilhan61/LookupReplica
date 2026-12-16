@@ -36,6 +36,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `Distributed` mode no longer downloads and deserializes the whole snapshot on every query (about 41 ms and 2.2 MB for 10,000 rows). Every query reads the snapshot's version, a few bytes at the start of the payload, and downloads the snapshot only when the version changed. Each instance now keeps a copy of each table in memory, as in `Hybrid` mode. The payload format is unchanged apart from a leading `Version` property, which older versions ignore.
+
 - Queries answered from the cache run through a compiled delegate shared by every query of the same shape, instead of being compiled on every run: about 10 times faster (for example 320 µs → 29 µs for a lookup by code, 645 µs → 54 µs for a join of two lookup tables). Shapes that cannot be compiled this way still run in memory through LINQ to Objects.
 - The Redis provider stores snapshots field by field, private fields included, with the type of each row. Snapshots written in the earlier format are ignored and reloaded.
 
@@ -50,4 +52,13 @@ All notable changes to this project are documented here. The format follows
 - Redis `Hybrid` mode: a snapshot read from Redis while an invalidation arrived could be kept as the local copy and served after the change. While the invalidation channel is not subscribed, local copies are not used.
 - Redis: the application starts while Redis is down. Connections LookupReplica creates use `AbortOnConnectFail = false` and, unless another backlog policy is set, `BacklogPolicy.FailFast`, so queries go to the database at once instead of waiting.
 - Canceling the load of every table, at startup or for a periodic refresh (for example when the host stops), no longer removes the tables already cached.
+- `CloneReturnedEntities` also copies complex type values, arrays (including `byte[]`), primitive collections and other mutable property values; changing them on a returned entity used to change the cached row for every later query.
+- Queries answered from the cache no longer depend on the server's culture: `ToUpper()`/`ToLower()` run invariantly and `StartsWith`, `EndsWith`, `IndexOf`, `CompareTo` and `string.Compare` compare ordinally, as the database does. With tr-TR, `Name.ToUpper()` used to turn "i" into "İ" and return other rows than the database.
+- A load that took longer than the Redis load lock's 30-second lease lost the lock, so another instance could load the same table at the same time. The lock is now renewed while the load runs.
+- A table that grows past `MaxRowCount` between the count and the read is no longer read to the end: the read stops at the first row past the limit.
+- A connection string built anew for every context, as per-tenant setups often do, is no longer parsed and hashed on every query.
 - With the EF Core InMemory provider, databases with different names or `InMemoryDatabaseRoot`s now have their own cache entries; they used to share one, so a query could return another database's rows.
+
+### Security
+
+- Redis snapshots can no longer make the application create instances of arbitrary types. Type names in a payload were resolved with `Type.GetType` and only had to derive from the payload's own entity type, which could be `System.Object`; whoever could write to Redis could then create any type of the application without calling its constructor, with private fields of their choosing. Type names are now matched only against the lookup tables of the application's EF Core models and their derived types.

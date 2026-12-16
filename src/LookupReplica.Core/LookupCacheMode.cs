@@ -10,7 +10,8 @@ public enum LookupCacheMode
     InMemory = 0,
 
     /// <summary>
-    /// Tables live only in a distributed cache such as Redis and are read from it for every query.
+    /// A distributed cache such as Redis holds the only shared copy, and every query checks it: the Redis
+    /// provider reads the stored snapshot's version and downloads the snapshot only when it changed.
     /// Requires a distributed <see cref="ILookupCacheProvider"/>.
     /// </summary>
     Distributed = 1,

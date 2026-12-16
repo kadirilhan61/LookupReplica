@@ -11,17 +11,31 @@
       --bad: #b42318; --bad-bg: #fdecea; --info: #4a3aa8; --info-bg: #eeebfb; --gray-bg: #eef0f3;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
     header { padding: 18px 28px; background: var(--ink); color: #fff; }
     header h1 { margin: 0; font-size: 19px; }
     header p { margin: 4px 0 0; color: #b9c0cc; max-width: 900px; }
     main { padding: 16px 28px 40px; display: grid; gap: 16px; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
-    .stack { display: grid; gap: 16px; }
+    main.busy { cursor: progress; }
+    main.busy button, main.busy input, main.busy select { pointer-events: none; }
+    main.busy button { opacity: .55; }
+
+    /* Layout: the result of the last action stays in view next to the tables on wide screens. */
+    .layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+    .primary, .side { display: grid; gap: 16px; min-width: 0; }
+    @media (min-width: 1100px) {
+      .layout { grid-template-columns: minmax(0, 1fr) minmax(320px, 400px); }
+      .side { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
+    }
+    /* Next to the side column the Countries table is narrow: Region and Currency are in "Other lookup tables". */
+    @media (min-width: 1100px) and (max-width: 1439px) { .opt { display: none; } }
+
     section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; }
     h2 { margin: 0 0 2px; font-size: 15px; }
     .hint { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
     .muted { color: var(--muted); }
+    .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
     th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
     th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
@@ -31,19 +45,25 @@
     .absent { color: var(--muted); font-style: italic; }
     button { font: inherit; padding: 5px 11px; border: 1px solid #cfd4dc; border-radius: 6px; background: #fff; cursor: pointer; white-space: nowrap; }
     button:hover { background: #f2f4f7; }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
     button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
     button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
     button.small { padding: 2px 8px; font-size: 12px; }
+    button.ghost { border-color: transparent; background: transparent; }
     input, select { font: inherit; padding: 5px 8px; border: 1px solid #cfd4dc; border-radius: 6px; }
     input.code { width: 64px; text-transform: uppercase; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .actions { display: flex; gap: 4px; flex-wrap: wrap; }
+    .actions { display: flex; gap: 4px; flex-wrap: nowrap; }
     .pill { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; }
     .ok { color: var(--ok); background: var(--ok-bg); }
     .warn { color: var(--warn); background: var(--warn-bg); }
     .bad { color: var(--bad); background: var(--bad-bg); }
     .info { color: var(--info); background: var(--info-bg); }
     .gray { color: var(--muted); background: var(--gray-bg); }
+    /* What a query should do, as opposed to what it did: outlined, not filled. */
+    .pill.expect { background: transparent; border: 1px dashed currentColor; font-weight: 500; }
+
+    .banner { color: var(--bad); background: var(--bad-bg); border: 1px solid #f6c9c4; border-radius: 10px; padding: 10px 14px; }
 
     /* Sync strip */
     .strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
@@ -60,14 +80,27 @@
     pre { margin: 8px 0 0; padding: 10px; background: #f7f8fa; border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 220px; font-size: 12px; }
 
     .queries { display: grid; gap: 8px; }
-    .queries .row span { font-size: 12px; }
-    .activity { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; }
+    .activity { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; }
     .activity li { padding: 7px 0; border-bottom: 1px solid var(--line); }
     .activity .when { color: var(--muted); font-size: 12px; margin-right: 6px; }
-    .activity .lines { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+    .lines { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
     details summary { cursor: pointer; font-weight: 600; }
-    .small-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .small-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+
+    /* Shown when the result panel is off screen, so an action never ends silently. */
+    .toast { position: fixed; right: 16px; bottom: 16px; z-index: 10; width: min(380px, calc(100vw - 32px));
+      display: grid; gap: 8px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line);
+      border-radius: 10px; box-shadow: 0 8px 24px rgba(16, 24, 40, .16); }
+    .toast .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .toast .error-box { margin: 0; }
+
+    @media (max-width: 720px) {
+      header { padding: 14px 16px; }
+      main { padding: 12px 12px 32px; }
+      section { padding: 14px; }
+      .opt { display: none; }
+      th, td { padding: 7px 5px; }
+    }
   </style>
 </head>
 <body>
@@ -77,7 +110,13 @@
     what the <b>database</b> holds, what the <b>cache</b> holds, and whether they match.</p>
 </header>
 
-<main>
+<main id="main">
+  <div id="offline" class="banner row" role="alert" hidden>
+    <span>Cannot reach the app. Is it still running? Start it with
+      <code>dotnet run --project samples/LookupReplica.WebSample</code>.</span>
+    <button id="retry" class="small">Try again</button>
+  </div>
+
   <section>
     <div class="row" style="justify-content: space-between; margin-bottom: 10px">
       <div>
@@ -86,58 +125,54 @@
       </div>
       <button id="reload">Reload cache from database</button>
     </div>
-    <div id="strip" class="strip"></div>
+    <div id="strip" class="strip"><span class="muted">Loading…</span></div>
   </section>
 
-  <section>
+  <div class="layout">
+    <div class="primary">
+      <section>
         <h2>Countries</h2>
         <p class="hint">A lookup table. The two name columns show the same row in the database and in the cache.</p>
-        <table>
-          <thead>
-            <tr><th>Code</th><th>Name in database</th><th>Name in cache</th><th>Region</th><th>Currency</th><th>Sync</th><th></th></tr>
-          </thead>
-          <tbody id="countries"></tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Code</th><th>Name in database</th><th>Name in cache</th><th class="opt">Region</th><th class="opt">Currency</th><th>Sync</th><th><span hidden>Actions</span></th></tr>
+            </thead>
+            <tbody id="countries"></tbody>
+          </table>
+        </div>
 
         <h2 style="margin-top: 18px">Add a country</h2>
         <p class="hint">Saved with EF Core <code>SaveChanges</code>, so LookupReplica reloads the Country table right away.</p>
         <form id="addForm" class="row">
-          <input id="newCode" class="code" maxlength="2" placeholder="IT" required aria-label="Code (2 letters)">
+          <input id="newCode" class="code" maxlength="2" placeholder="IT" required pattern="[A-Za-z]{2}" title="Two letters, like IT" aria-label="Code (2 letters)">
           <input id="newName" placeholder="Italy" required aria-label="Name">
           <select id="newRegion" aria-label="Region"></select>
           <select id="newCurrency" aria-label="Currency"></select>
-          <button class="primary" type="submit">Add</button>
+          <button id="addButton" class="primary" type="submit">Add</button>
         </form>
-      </section>
-
-  <div class="grid">
-      <section>
-        <h2>What just happened</h2>
-        <p class="hint">The last action, step by step: what reached the database and what the cache did.</p>
-        <div id="last"><span class="muted">Nothing yet. Add, rename or delete a country, or run a query.</span></div>
       </section>
 
       <section>
         <h2>Run a query</h2>
-        <p class="hint">Each button runs one EF Core query in the app. The label says where LookupReplica should answer it.</p>
+        <p class="hint">Each button runs one EF Core query in the app. The dashed label says where LookupReplica
+          <i>should</i> answer it; what it actually did appears under "What just happened".</p>
         <div class="queries">
-          <div class="row"><button data-query="list">List countries</button><span class="pill ok">cache</span></div>
+          <div class="row"><button data-query="list">List countries</button><span class="pill expect ok">expect: cache</span></div>
           <div class="row">
             <input id="findCode" class="code" maxlength="2" value="TR" aria-label="Country code">
-            <button data-query="find">Find by code</button><span class="pill ok">cache</span>
+            <button data-query="find">Find by code</button><span class="pill expect ok">expect: cache</span>
           </div>
-          <div class="row"><button data-query="join">Countries with their currency (join)</button><span class="pill ok">cache</span></div>
+          <div class="row"><button data-query="join">Countries with their currency (join)</button><span class="pill expect ok">expect: cache</span></div>
           <div class="row">
-            <select id="regionName" aria-label="Region"><option>Europe</option><option>Asia</option><option>Americas</option></select>
-            <button data-query="region">Countries in a region (navigation)</button><span class="pill warn">database</span>
+            <select id="regionName" aria-label="Region"></select>
+            <button data-query="region">Countries in a region (navigation)</button><span class="pill expect warn">expect: database</span>
           </div>
-          <div class="row"><button data-query="orders">Orders (not a lookup table)</button><span class="pill warn">database</span></div>
-          <div class="row"><button data-query="statuses">Statuses (query filter)</button><span class="pill ok">cache</span></div>
+          <div class="row"><button data-query="orders">Orders (not a lookup table)</button><span class="pill expect warn">expect: database</span></div>
+          <div class="row"><button data-query="statuses">Statuses (query filter)</button><span class="pill expect ok">expect: cache</span></div>
         </div>
       </section>
-  </div>
 
-  <div class="grid">
       <section>
         <h2>Other lookup tables</h2>
         <p class="hint">Region, Currency and Status are cached. Status has a global query filter, so querying it returns only active rows; the cache holds the whole table.</p>
@@ -145,25 +180,39 @@
       </section>
 
       <section>
-        <h2>Activity</h2>
-        <p class="hint">Your actions, newest first, with what LookupReplica did for each.</p>
-        <ul id="activity" class="activity"></ul>
-      </section>
-  </div>
-
-      <section>
         <details>
           <summary>LookupReplica log since start</summary>
-          <p class="hint">Every line LookupReplica wrote, including the startup load.</p>
+          <p class="hint">Every line LookupReplica wrote, newest first, including the startup load. The page's own
+            checks (the sync status above) are left out.</p>
           <ul id="log" class="activity"></ul>
         </details>
       </section>
+    </div>
+
+    <aside class="side">
+      <section id="lastPanel">
+        <h2>What just happened</h2>
+        <p class="hint">The last action, step by step: what reached the database and what the cache did.</p>
+        <div id="last" aria-live="polite"><span class="muted">Nothing yet. Add, rename or delete a country, or run a query.</span></div>
+      </section>
+
+      <section>
+        <h2>Activity</h2>
+        <p class="hint">Your actions, newest first, with what LookupReplica did for each.</p>
+        <ul id="activity" class="activity"><li class="muted">No actions yet.</li></ul>
+      </section>
+    </aside>
+  </div>
 </main>
+
+<div id="toast" class="toast" role="status" hidden></div>
 
 <script>
   const $ = id => document.getElementById(id);
-  const state = { status: [], regions: new Map(), currencies: new Map(), editing: null, deleting: null };
+  const state = { status: null, regions: new Map(), currencies: new Map(), editing: null, deleting: null };
   const activity = [];
+  let busy = false;
+  let toastTimer;
 
   const SYNC = {
     synced: ['ok', 'In sync'],
@@ -179,6 +228,21 @@
   }
   const pill = (kind, text) => el('span', { className: `pill ${kind}`, textContent: text });
 
+  // Runs one action at a time: buttons are inert until it ends, so a double click does not run it twice.
+  async function act(work) {
+    if (busy) return;
+    busy = true;
+    $('main').classList.add('busy');
+    $('main').setAttribute('aria-busy', 'true');
+    try {
+      await work();
+    } finally {
+      busy = false;
+      $('main').classList.remove('busy');
+      $('main').removeAttribute('aria-busy');
+    }
+  }
+
   // Turns a LookupReplica log line into a plain-language step.
   function describe(line) {
     let m;
@@ -190,15 +254,21 @@
   }
 
   async function call(method, url, body, label) {
-    const response = await fetch(url, {
-      method,
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const json = await response.json().catch(() => ({}));
-    const result = { ok: response.ok, status: response.status, data: json.data, error: json.error, queries: json.queries ?? [] };
+    let result;
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const json = await response.json().catch(() => ({}));
+      result = { ok: response.ok, status: response.status, data: json.data, error: json.error, queries: json.queries ?? [] };
+    } catch {
+      result = { ok: false, status: 0, error: 'Cannot reach the app. Is it still running?', queries: [] };
+    }
+    $('offline').hidden = result.status !== 0;
     if (label) {
-      activity.unshift({ time: new Date(), label, method, url, ...result });
+      activity.unshift({ time: new Date(), label, ...result });
       renderActivity();
     }
     return result;
@@ -207,26 +277,54 @@
   // ---- What just happened -------------------------------------------------------------------
 
   function showLast(label, result, { note, data } = {}) {
-    const steps = result.queries.map(line => {
-      const [kind, tag, text] = describe(line);
-      return el('li', {}, pill(kind, tag), el('span', { textContent: text }));
-    });
-    if (note) steps.push(el('li', {}, pill(note[0], note[1]), el('span', { textContent: note[2] })));
-    if (!steps.length && result.ok) steps.push(el('li', {}, pill('gray', 'Note'), el('span', { textContent: 'LookupReplica was not involved.' })));
+    const steps = result.queries.map(describe);
+    if (note) steps.push(note);
+    if (!steps.length && result.ok) steps.push(['gray', 'Note', 'LookupReplica was not involved.']);
+    const error = result.ok ? null : (result.error ?? `Failed with HTTP ${result.status}`);
 
     $('last').replaceChildren(...[
       el('div', { className: 'event-title', textContent: label }),
-      result.ok ? null : el('div', { className: 'error-box', textContent: result.error ?? `Failed with HTTP ${result.status}` }),
-      el('ul', { className: 'steps' }, ...steps),
+      error ? el('div', { className: 'error-box', textContent: error }) : null,
+      el('ul', { className: 'steps' }, ...steps.map(([kind, tag, text]) => el('li', {}, pill(kind, tag), el('span', { textContent: text })))),
       data === undefined ? null : el('pre', { textContent: JSON.stringify(data, null, 2) }),
     ].filter(Boolean));
+
+    if (!panelInView()) showToast(label, steps, error);
+  }
+
+  function panelInView() {
+    const box = $('lastPanel').getBoundingClientRect();
+    return box.top >= 0 && box.top < window.innerHeight - 80;
+  }
+
+  function showToast(label, steps, error) {
+    clearTimeout(toastTimer);
+    $('toast').replaceChildren(...[
+      el('div', { className: 'head' },
+        el('strong', { textContent: label }),
+        el('button', { className: 'small ghost', textContent: '✕', title: 'Close', ariaLabel: 'Close', onclick: hideToast })),
+      error ? el('div', { className: 'error-box', textContent: error }) : null,
+      el('div', { className: 'lines' }, ...steps.map(([kind, tag]) => pill(kind, tag))),
+      el('div', {}, el('button', { className: 'small', textContent: 'Show details', onclick: () => {
+        hideToast();
+        const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        $('lastPanel').scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+      } })),
+    ].filter(Boolean));
+    $('toast').hidden = false;
+    toastTimer = setTimeout(hideToast, error ? 12000 : 8000);
+  }
+
+  function hideToast() {
+    clearTimeout(toastTimer);
+    $('toast').hidden = true;
   }
 
   function renderActivity() {
     $('activity').replaceChildren(...activity.slice(0, 40).map(a => el('li', {},
       el('span', { className: 'when', textContent: a.time.toLocaleTimeString() }),
       el('strong', { textContent: a.label }), ' ',
-      a.ok ? null : pill('bad', `HTTP ${a.status}`),
+      a.ok ? null : pill('bad', a.status ? `HTTP ${a.status}` : 'no answer'),
       el('div', { className: 'lines' }, ...(a.queries.length
         ? a.queries.map(line => { const [kind, tag] = describe(line); return pill(kind, tag); })
         : [pill('gray', 'no LookupReplica activity')])))));
@@ -234,17 +332,26 @@
 
   // ---- Sync status --------------------------------------------------------------------------
 
+  const byName = name => state.status.find(t => t.table === name);
+
   async function refresh() {
-    const { data } = await call('GET', '/api/status');
-    state.status = data;
-    const byName = name => data.find(t => t.table === name);
+    const result = await call('GET', '/api/status');
+    if (!result.ok) return;
+    state.status = result.data;
     state.regions = new Map(byName('Region').rows.filter(r => r.database).map(r => [r.id, r.database.name]));
     state.currencies = new Map(byName('Currency').rows.filter(r => r.database).map(r => [r.id, r.database.code]));
-    renderStrip();
-    renderCountries(byName('Country'));
-    renderOthers(data.filter(t => t.table !== 'Country'));
+    render();
     fillSelects();
     renderLog();
+  }
+
+  // Draws everything from the last status, without asking the server: switching a row to
+  // "rename" or "delete" is instant.
+  function render() {
+    if (!state.status) return;
+    renderStrip();
+    renderCountries(byName('Country'));
+    renderOthers(state.status.filter(t => t.table !== 'Country'));
   }
 
   function tableSync(t) {
@@ -278,8 +385,8 @@
         el('td', {}, el('strong', { textContent: any.code })),
         el('td', {}, dbName),
         el('td', {}, cacheName),
-        el('td', { textContent: state.regions.get(any.regionId) ?? any.regionId }),
-        el('td', { textContent: state.currencies.get(any.currencyId) ?? any.currencyId }),
+        el('td', { className: 'opt', textContent: state.regions.get(any.regionId) ?? any.regionId }),
+        el('td', { className: 'opt', textContent: state.currencies.get(any.currencyId) ?? any.currencyId }),
         el('td', {}, pill(kind, text)),
         el('td', {}, db ? actionsFor(db) : null));
     }));
@@ -289,8 +396,9 @@
     const code = country.code;
     if (state.editing?.code === code) {
       const outside = state.editing.outside;
-      const input = el('input', { value: country.name, style: 'width: 140px', placeholder: 'New name' });
-      const save = async () => {
+      const input = el('input', { value: country.name, style: 'width: 140px', placeholder: 'New name', ariaLabel: `New name for ${code}` });
+      const cancel = () => { state.editing = null; render(); };
+      const save = () => act(async () => {
         const name = input.value.trim();
         state.editing = null;
         const label = outside ? `Renamed ${code} outside EF Core to "${name}"` : `Renamed ${code} to "${name}"`;
@@ -298,31 +406,31 @@
           ? await call('POST', `/api/outside/countries/${code}/rename`, { name }, label)
           : await call('PUT', `/api/countries/${code}`, { name }, label);
         showLast(label, result, outside && result.ok
-          ? { note: ['bad', 'Cache not told', 'The database changed without EF Core, so LookupReplica does not know. The cache now shows the old name until it is reloaded.'] }
+          ? { note: ['bad', 'Cache not told', 'The database changed without EF Core, so LookupReplica does not know. The cache shows the old name until it is reloaded.'] }
           : {});
         await refresh();
-      };
-      input.addEventListener('keydown', e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { state.editing = null; refresh(); } });
-      setTimeout(() => input.focus());
+      });
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel(); });
+      setTimeout(() => { input.focus(); input.select(); });
       return el('div', { className: 'actions' },
         input,
         el('button', { className: 'small primary', textContent: outside ? 'Save outside EF' : 'Save', onclick: save }),
-        el('button', { className: 'small', textContent: 'Cancel', onclick: () => { state.editing = null; refresh(); } }));
+        el('button', { className: 'small', textContent: 'Cancel', onclick: cancel }));
     }
     if (state.deleting === code) {
       return el('div', { className: 'actions' },
-        el('button', { className: 'small danger', textContent: `Delete ${code}`, onclick: async () => {
+        el('button', { className: 'small danger', textContent: `Delete ${code}`, onclick: () => act(async () => {
           state.deleting = null;
           const label = `Deleted ${code}`;
           showLast(label, await call('DELETE', `/api/countries/${code}`, null, label));
           await refresh();
-        } }),
-        el('button', { className: 'small', textContent: 'Keep', onclick: () => { state.deleting = null; refresh(); } }));
+        }) }),
+        el('button', { className: 'small', textContent: 'Keep', onclick: () => { state.deleting = null; render(); } }));
     }
     return el('div', { className: 'actions' },
-      el('button', { className: 'small', textContent: 'Rename', title: 'Saved through EF Core: the cache reloads', onclick: () => { state.editing = { code, outside: false }; state.deleting = null; refresh(); } }),
-      el('button', { className: 'small', textContent: 'Rename outside EF', title: 'Written around LookupReplica, like another service or a SQL script', onclick: () => { state.editing = { code, outside: true }; state.deleting = null; refresh(); } }),
-      el('button', { className: 'small', textContent: 'Delete', onclick: () => { state.deleting = code; state.editing = null; refresh(); } }));
+      el('button', { className: 'small', textContent: 'Rename', title: 'Saved through EF Core: the cache reloads', onclick: () => { state.editing = { code, outside: false }; state.deleting = null; render(); } }),
+      el('button', { className: 'small', textContent: 'Rename outside EF', title: 'Written around LookupReplica, like another service or a SQL script', onclick: () => { state.editing = { code, outside: true }; state.deleting = null; render(); } }),
+      el('button', { className: 'small', textContent: 'Delete', onclick: () => { state.deleting = code; state.editing = null; render(); } }));
   }
 
   // ---- Other tables -------------------------------------------------------------------------
@@ -348,36 +456,45 @@
     if ($('newRegion').options.length) return;
     $('newRegion').replaceChildren(...[...state.regions].map(([id, name]) => el('option', { value: id, textContent: name, selected: name === 'Europe' })));
     $('newCurrency').replaceChildren(...[...state.currencies].map(([id, code]) => el('option', { value: id, textContent: code })));
+    $('regionName').replaceChildren(...[...state.regions.values()].map(name => el('option', { value: name, textContent: name })));
   }
 
   async function renderLog() {
-    const entries = await (await fetch('/api/log')).json();
-    $('log').replaceChildren(...entries.map(e => {
-      const [kind, tag, text] = describe(e.message);
-      return el('li', {}, el('span', { className: 'when', textContent: new Date(e.time).toLocaleTimeString() }), pill(kind, tag), ' ', el('span', { textContent: text }));
-    }));
+    try {
+      const entries = await (await fetch('/api/log')).json();
+      $('log').replaceChildren(...entries.map(e => {
+        const [kind, tag, text] = describe(e.message);
+        return el('li', {}, el('span', { className: 'when', textContent: new Date(e.time).toLocaleTimeString() }), pill(kind, tag), ' ', el('span', { textContent: text }));
+      }));
+    } catch {
+      // The banner already says the app cannot be reached.
+    }
   }
 
   // ---- Actions ------------------------------------------------------------------------------
 
-  $('addForm').onsubmit = async event => {
+  $('addForm').onsubmit = event => {
     event.preventDefault();
-    const code = $('newCode').value.trim().toUpperCase();
-    const name = $('newName').value.trim();
-    const label = `Added ${code} ${name}`;
-    const result = await call('POST', '/api/countries', {
-      code, name, regionId: Number($('newRegion').value), currencyId: Number($('newCurrency').value),
-    }, label);
-    showLast(label, result);
-    if (result.ok) { $('newCode').value = ''; $('newName').value = ''; }
-    await refresh();
+    act(async () => {
+      const code = $('newCode').value.trim().toUpperCase();
+      const name = $('newName').value.trim();
+      const label = `Added ${code} ${name}`;
+      const result = await call('POST', '/api/countries', {
+        code, name, regionId: Number($('newRegion').value), currencyId: Number($('newCurrency').value),
+      }, label);
+      showLast(label, result);
+      if (result.ok) { $('newCode').value = ''; $('newName').value = ''; }
+      await refresh();
+    });
   };
 
-  $('reload').onclick = async () => {
+  $('reload').onclick = () => act(async () => {
     const label = 'Reloaded the cache from the database';
     showLast(label, await call('POST', '/api/cache/reload', null, label));
     await refresh();
-  };
+  });
+
+  $('retry').onclick = () => act(refresh);
 
   const QUERIES = {
     list: () => ['List countries', '/api/countries'],
@@ -387,14 +504,14 @@
     orders: () => ['Orders', '/api/orders'],
     statuses: () => ['Statuses', '/api/statuses'],
   };
-  document.querySelectorAll('[data-query]').forEach(button => button.onclick = async () => {
+  document.querySelectorAll('[data-query]').forEach(button => button.onclick = () => act(async () => {
     const [label, url] = QUERIES[button.dataset.query]();
     const result = await call('GET', url, null, label);
     showLast(label, result, { data: result.data });
     renderLog();
-  });
+  }));
 
-  refresh();
+  act(refresh);
 </script>
 </body>
 </html>
